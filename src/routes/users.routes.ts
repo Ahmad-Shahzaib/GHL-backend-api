@@ -7,6 +7,8 @@ import { ApiResponse, GHLUser } from '../types';
 import { logger } from '../utils/logger';
 import { User } from '../models/User';
 
+const DEFAULT_SITE_NAME = 'Genix Intelligent Dashboard';
+
 const router = Router();
 
 /**
@@ -183,7 +185,7 @@ router.post(
       fullName,
       companyName,
       phone,
-      desiredLocationName: (desiredLocationName ?? siteName ?? companyName ?? '').toString().trim(),
+      desiredLocationName: (desiredLocationName ?? siteName ?? companyName ?? DEFAULT_SITE_NAME).toString().trim() || DEFAULT_SITE_NAME,
       address: address ?? null,
       city: city ?? null,
       state: state ?? null,
@@ -267,7 +269,7 @@ router.put(
     if (companyName !== undefined) user.companyName = companyName;
     if (phone !== undefined) user.phone = phone;
     if (desiredLocationName !== undefined || siteName !== undefined) {
-      user.desiredLocationName = (desiredLocationName ?? siteName ?? '').toString().trim();
+      user.desiredLocationName = (desiredLocationName ?? siteName ?? '').toString().trim() || DEFAULT_SITE_NAME;
     }
     if (address !== undefined) user.address = address;
     if (city !== undefined) user.city = city;

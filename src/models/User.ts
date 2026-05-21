@@ -1,5 +1,7 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
+const DEFAULT_SITE_NAME = 'Genix Intelligent Dashboard';
+
 export interface IUser extends Document {
   email: string;
   fullName: string;
@@ -34,7 +36,7 @@ const UserSchema = new Schema<IUser>(
     fullName:            { type: String, required: false, default: '', trim: true },
     companyName:         { type: String, required: false, default: '', trim: true },
     phone:               { type: String, required: false, default: '', trim: true },
-    desiredLocationName: { type: String, required: false, default: '', trim: true },
+    desiredLocationName: { type: String, required: false, default: DEFAULT_SITE_NAME, trim: true },
     address:             { type: String, default: null },
     city:                { type: String, default: null },
     state:               { type: String, default: null },

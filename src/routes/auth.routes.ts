@@ -9,6 +9,7 @@ import { User } from '../models/User';
 import { ghlClient } from '../services/ghlClient';
 
 const router = Router();
+const DEFAULT_SITE_NAME = 'Genix Intelligent Dashboard';
 
 /**
  * @route   GET /api/auth/ghl
@@ -112,7 +113,7 @@ router.get(
           plan: user.plan,
           role: user.role || 'user',
           companyName: user.companyName || '',
-          desiredLocationName: user.desiredLocationName || '',
+          desiredLocationName: user.desiredLocationName || DEFAULT_SITE_NAME,
           fullName: user.fullName || '',
         },
       },
@@ -154,7 +155,7 @@ router.post(
       fullName,
       companyName,
       phone,
-      desiredLocationName,
+      desiredLocationName: desiredLocationName || DEFAULT_SITE_NAME,
       plan,
       address,
       city,
@@ -250,7 +251,7 @@ router.post(
           plan: user.plan,
           role: user.role || 'user',
           companyName: user.companyName || '',
-          desiredLocationName: user.desiredLocationName || '',
+          desiredLocationName: user.desiredLocationName || DEFAULT_SITE_NAME,
           fullName: user.fullName || '',
         },
       },
@@ -390,7 +391,7 @@ router.get(
         companyId: req.user!.companyId,
         role: req.user!.role,
         companyName: currentUser?.companyName || '',
-        desiredLocationName: currentUser?.desiredLocationName || '',
+        desiredLocationName: currentUser?.desiredLocationName || DEFAULT_SITE_NAME,
         fullName: currentUser?.fullName || '',
       },
     };
@@ -463,7 +464,7 @@ router.post(
       fullName:               fullName               || '',
       companyName:            companyName            || '',
       phone:                  phone                  || '',
-      desiredLocationName:    desiredLocationName    || companyName || '',
+      desiredLocationName:    desiredLocationName    || companyName || DEFAULT_SITE_NAME,
       plan:                   'basic',
       status:                 'pending',
       isActive:               false,
