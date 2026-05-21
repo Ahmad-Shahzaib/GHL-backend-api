@@ -77,6 +77,12 @@ class TokenRefreshService {
         logger.info(`TokenRefreshService: key=${key} expires in ~${expiresInHours}h — refreshing proactively`);
       }
 
+      // Skip PIT keys — they never expire and cannot be refreshed via OAuth
+      if (tokenData.refreshToken?.startsWith("pit-")) {
+        logger.info(`TokenRefreshService: key=${key} uses PIT key — skipping refresh`);
+        return;
+      }
+
       if (!tokenData.refreshToken) {
         logger.error(`TokenRefreshService: key=${key} has no refreshToken — manual re-auth required`);
         return;
