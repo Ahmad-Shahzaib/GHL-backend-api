@@ -1098,6 +1098,31 @@ export class GHLClient {
       return sum + (hrs > 0 ? hrs : 0);
     }, 0);
 
+    // ── Operational metrics the KPI dashboard needs (utilization, idle, prime-hour, avg ticket, no-show).
+    // These are derived in getReportsData; pull them for the same window and merge them in so the
+    // KPI cards stop reading undefined → 0. (Revenue-based values stay low until appointment↔revenue
+    // linkage is resolved separately.)
+    let avgUtilization = 0;
+    let primeHourUtilization = 0;
+    let idleTimePercentage = 0;
+    let avgTicketValue = 0;
+    try {
+      const reports = await this.getReportsData({ locationId: effectiveLocationId, startDate, endDate });
+      avgUtilization       = reports?.avgUtilization ?? 0;
+      primeHourUtilization = reports?.primeHourUtilization ?? 0;
+      idleTimePercentage   = reports?.idleTimePercentage ?? 0;
+      avgTicketValue       = reports?.avgRevenuePerAppointment ?? 0;
+    } catch (err: any) {
+      logger.warn('getKpiMetrics: could not merge operational metrics from reports', { message: err?.message });
+    }
+
+    // No-show rate from the appointments already in scope
+    const noShowCount = appointments.filter((a: any) => {
+      const s = String(a.status || a.appointmentStatus || '').toLowerCase();
+      return s === 'no_show' || s === 'noshow' || s === 'no-show';
+    }).length;
+    const noShowRate = totalAppointments > 0 ? Math.round((noShowCount / totalAppointments) * 100) : 0;
+
     return ({
       conversionRate, avgOpportunityValue, pipelineGap, avgRevenuePerHour, profitDensity,
       totalContacts, totalOpportunities, totalPipelineValue, totalAppointments,
@@ -1106,6 +1131,8 @@ export class GHLClient {
       systemScore, healthStatus, avgTimeToClose, leadVelocity, opportunityVelocity,
       uniqueDays,
       totalHours: Math.round(totalHours * 10) / 10,
+      // Operational KPI fields consumed by the KPI Performance Dashboard
+      avgUtilization, primeHourUtilization, idleTimePercentage, avgTicketValue, noShowRate,
       dateRange: { startDate, endDate },
     } as any);
   }
