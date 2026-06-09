@@ -726,18 +726,55 @@ export class GHLClient {
     const token      = await this.getValidAccessToken();
     const locationId = appointmentData.locationId || process.env.GHL_LOCATION_ID || '';
 
-    const res = await axios.post(
-      'https://services.leadconnectorhq.com/calendars/events/appointments',
-      { ...appointmentData, locationId },
-      {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          'Version':       '2021-07-28',
-        },
-      }
-    );
-    return res.data;
+    try {
+      const res = await axios.post(
+        'https://services.leadconnectorhq.com/calendars/events/appointments',
+        { ...appointmentData, locationId },
+        {
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'Version':       '2021-07-28',
+          },
+        }
+      );
+      logger.info('createAppointment: GHL accepted appointment', { id: res.data?.id, locationId });
+      return res.data;
+    } catch (error: any) {
+      logger.error('createAppointment: GHL rejected appointment', {
+        status:       error?.response?.status,
+        responseData: error?.response?.data,
+        locationId,
+        calendarId:   appointmentData.calendarId,
+        contactId:    (appointmentData as any).contactId,
+      });
+      throw error;
+    }
+  }
+
+  async deleteAppointment(appointmentId: string): Promise<{ succeeded: boolean }> {
+    const token = await this.getValidAccessToken();
+    try {
+      const res = await axios.delete(
+        `https://services.leadconnectorhq.com/calendars/events/${appointmentId}`,
+        {
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'Version':       '2021-04-15',
+          },
+        }
+      );
+      logger.info('deleteAppointment: GHL deleted appointment', { appointmentId });
+      return res.data || { succeeded: true };
+    } catch (error: any) {
+      logger.error('deleteAppointment: GHL rejected delete', {
+        appointmentId,
+        status:       error?.response?.status,
+        responseData: error?.response?.data,
+      });
+      throw error;
+    }
   }
 
   async getResources(locationId?: string): Promise<any> {
@@ -803,26 +840,85 @@ export class GHLClient {
     const resourceType = resourceData.resourceType || 'rooms';
     const locationId   = resourceData.locationId || process.env.GHL_LOCATION_ID || '';
 
-    const res = await axios.post(
-      `https://services.leadconnectorhq.com/calendars/resources/${resourceType}`,
-      {
-        locationId,
-        name:         resourceData.name,
-        description:  resourceData.description || '',
-        quantity:     resourceData.quantity    || 1,
-        outOfService: resourceData.outOfService || 0,
-        capacity:     resourceData.capacity    || 1,
-        calendarIds:  resourceData.calendarIds || [],
-      },
-      {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          'Version':       '2021-04-15',
+    try {
+      const res = await axios.post(
+        `https://services.leadconnectorhq.com/calendars/resources/${resourceType}`,
+        {
+          locationId,
+          name:         resourceData.name,
+          description:  resourceData.description || '',
+          quantity:     resourceData.quantity    || 1,
+          outOfService: resourceData.outOfService || 0,
+          capacity:     resourceData.capacity    || 1,
+          calendarIds:  resourceData.calendarIds || [],
         },
-      }
-    );
-    return res.data;
+        {
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'Version':       '2021-04-15',
+          },
+        }
+      );
+      logger.info('createResource: GHL accepted resource', { id: res.data?.id, resourceType, locationId });
+      return res.data;
+    } catch (error: any) {
+      logger.error('createResource: GHL rejected resource', {
+        status:       error?.response?.status,
+        responseData: error?.response?.data,
+        resourceType,
+        locationId,
+        calendarIds:  resourceData.calendarIds || [],
+      });
+      throw error;
+    }
+  }
+
+  async getResourceDetail(resourceId: string, resourceType: 'rooms' | 'equipments' = 'rooms'): Promise<any> {
+    const token = await this.getValidAccessToken();
+    try {
+      const res = await axios.get(
+        `https://services.leadconnectorhq.com/calendars/resources/${resourceType}/${resourceId}`,
+        { headers: { 'Authorization': `Bearer ${token}`, 'Version': '2021-04-15' } }
+      );
+      const r = res.data || {};
+      return {
+        id:            r._id || r.id || resourceId,
+        name:          r.name,
+        description:   r.description || '',
+        capacity_type: r.resourceType || 'room',
+        quantity:      r.quantity ?? 1,
+        outOfService:  r.outOfService ?? 0,
+        calendarIds:   r.calendarIds || [],
+        raw:           r,
+      };
+    } catch (error: any) {
+      logger.error('getResourceDetail: GHL fetch failed', {
+        resourceId, resourceType,
+        status:       error?.response?.status,
+        responseData: error?.response?.data,
+      });
+      throw error;
+    }
+  }
+
+  async deleteResource(resourceId: string, resourceType: 'rooms' | 'equipments' = 'rooms'): Promise<{ succeeded: boolean }> {
+    const token = await this.getValidAccessToken();
+    try {
+      const res = await axios.delete(
+        `https://services.leadconnectorhq.com/calendars/resources/${resourceType}/${resourceId}`,
+        { headers: { 'Authorization': `Bearer ${token}`, 'Version': '2021-04-15' } }
+      );
+      logger.info('deleteResource: GHL deleted resource', { resourceId, resourceType });
+      return res.data || { succeeded: true };
+    } catch (error: any) {
+      logger.error('deleteResource: GHL rejected delete', {
+        resourceId, resourceType,
+        status:       error?.response?.status,
+        responseData: error?.response?.data,
+      });
+      throw error;
+    }
   }
 
   async getLocation(locationId: string): Promise<GHLLocation> {

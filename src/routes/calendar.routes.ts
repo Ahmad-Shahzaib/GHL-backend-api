@@ -73,6 +73,20 @@ router.post(
   })
 );
 
+router.delete(
+  '/appointments/:id',
+  authenticate,
+  asyncHandler(async (req: Request, res: Response) => {
+    await setupLocationToken(req);
+    const { id } = req.params;
+    if (!id) throw Errors.BadRequest('Appointment ID is required');
+
+    const result = await ghlClient.deleteAppointment(id);
+    const response: ApiResponse<typeof result> = { success: true, data: result };
+    res.json(response);
+  })
+);
+
 router.get(
   '/resources',
   authenticate,
@@ -123,8 +137,22 @@ router.get(
     const { id } = req.params;
     if (!id) throw Errors.BadRequest('Resource ID is required');
 
-    const resource = await ghlClient.getResource(id);
-    const response: ApiResponse<GHLResource> = { success: true, data: resource };
+    const resource = await ghlClient.getResourceDetail(id, 'rooms');
+    const response: ApiResponse<typeof resource> = { success: true, data: resource };
+    res.json(response);
+  })
+);
+
+router.delete(
+  '/resources/:id',
+  authenticate,
+  asyncHandler(async (req: Request, res: Response) => {
+    await setupLocationToken(req);
+    const { id } = req.params;
+    if (!id) throw Errors.BadRequest('Resource ID is required');
+
+    const result = await ghlClient.deleteResource(id, 'rooms');
+    const response: ApiResponse<typeof result> = { success: true, data: result };
     res.json(response);
   })
 );
