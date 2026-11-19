@@ -217,7 +217,7 @@ router.get(
     let total = 0;
 
     try {
-      const companyId = (req.query.companyId as string) || req.user?.companyId || 'K9bORvG0pKtvt7QO4R9B';
+      const companyId = req.user?.companyId || 'K9bORvG0pKtvt7QO4R9B';
       logger.info('Fetching providers', { locationId, companyId, limit });
       let staffTeam: any = [];
 
@@ -270,7 +270,7 @@ router.get(
     } catch (error: any) {
       logger.warn('Failed to fetch providers from GHL API', {
         locationId,
-        companyId: (req.query.companyId as string) || req.user?.companyId,
+        companyId: req.user?.companyId,
         query: req.query,
         error,
         errorMessage: error?.message,

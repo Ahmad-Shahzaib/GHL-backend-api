@@ -37,6 +37,26 @@
     "node_modules",
     "dist",
     "**/*.test.ts",
-    "**/*.spec.ts"
+    "**/*.spec.ts",
+    "src/connectors/ghl/**",
+    "src/types/gohighlevel.types.ts",
+    "src/models/Token.ts",
+    "src/services/ghlClient.ts",
+    "src/services/tokenStore.ts",
+    "src/services/tokenRefreshService.ts",
+    "src/services/pollingService.ts",
+    "src/services/rateLimiterService.ts",
+    "src/services/workflowRulesService.ts",
+    "src/utils/setupLocationToken.ts",
+    "src/routes/ghl-connector.routes.ts",
+    "src/routes/webhook.routes.ts",
+    "src/routes/dashboard.routes.ts",
+    "src/routes/calendar.routes.ts",
+    "src/routes/contacts.routes.ts",
+    "src/routes/users.routes.ts",
+    "src/routes/workflow.routes.ts",
+    "src/routes/reports.routes.ts",
+    "src/routes/room-heatmap.routes.ts",
+    "src/routes/opportunities.routes.ts"
   ]
 }

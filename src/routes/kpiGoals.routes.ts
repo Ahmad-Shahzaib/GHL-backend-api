@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { Types } from 'mongoose';
 import { logger } from '../utils/logger';
 import { ClinicKpiGoal } from '../models/ClinicKpiGoal';
 
@@ -34,22 +35,31 @@ export const PHASE2_PRESETS = [
  */
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const clinic_id = req.query.locationId as string;
-    if (!clinic_id) {
-      res.status(400).json({ success: false, error: 'locationId is required' });
+    const rawClinicId = req.user?.clinicId;
+    if (!rawClinicId) {
+      res.status(400).json({ success: false, error: 'clinicId is required' });
       return;
     }
+    const clinicId = new Types.ObjectId(rawClinicId);
 
     // Auto-seed Phase 1 defaults if this clinic has no goals yet
-    const existingCount = await ClinicKpiGoal.countDocuments({ clinic_id });
+    const existingCount = await ClinicKpiGoal.countDocuments({
+      $or: [{ clinicId }, { clinic_id: rawClinicId }],
+    });
     if (existingCount === 0) {
       await ClinicKpiGoal.insertMany(
-        PHASE1_PRESETS.map(p => ({ ...p, clinic_id }))
+        PHASE1_PRESETS.map(p => ({
+          ...p,
+          clinicId,
+          clinic_id: rawClinicId,
+        }))
       );
-      logger.info(`Seeded ${PHASE1_PRESETS.length} KPI goals for clinic ${clinic_id}`);
+      logger.info(`Seeded ${PHASE1_PRESETS.length} KPI goals for clinic ${rawClinicId}`);
     }
 
-    const goals = await ClinicKpiGoal.find({ clinic_id }).sort({ display_order: 1 }).lean();
+    const goals = await ClinicKpiGoal.find({
+      $or: [{ clinicId }, { clinic_id: rawClinicId }],
+    }).sort({ display_order: 1 }).lean();
     res.json({ success: true, data: goals });
   } catch (error) {
     logger.error('Error fetching KPI goals:', error);

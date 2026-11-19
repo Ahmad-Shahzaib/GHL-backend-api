@@ -9,14 +9,14 @@ const router = Router();
 
 // GET all overrides for this location
 router.get('/', authenticate, asyncHandler(async (req: Request, res: Response) => {
-  const locationId = req.query.locationId as string || (req as any).user?.locationId || '';
+  const locationId = req.user?.locationId || req.user!.clinicId;
   const overrides  = await ProviderTreatmentOverride.find({ locationId }).lean();
   res.json({ success: true, data: overrides });
 }));
 
 // POST create override
 router.post('/', authenticate, asyncHandler(async (req: Request, res: Response) => {
-  const locationId = req.query.locationId as string || (req as any).user?.locationId || '';
+  const locationId = req.user?.locationId || req.user!.clinicId;
   const { provider_name, treatment_name, override_procedure_min, override_buffer_min } = req.body;
 
   if (!provider_name)  throw Errors.BadRequest('provider_name is required');

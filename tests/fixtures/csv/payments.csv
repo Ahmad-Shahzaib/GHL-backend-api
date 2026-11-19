@@ -1,0 +1,2 @@
+external_id,patient_external_id,appointment_external_id,treatment_external_id,amount,paid_at,method,status,currency
+payment-001,patient-001,appointment-001,treatment-001,199.99,2026-12-01T11:00:00Z,card,succeeded,USD

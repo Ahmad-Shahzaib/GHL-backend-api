@@ -1,6 +1,8 @@
-import mongoose, { Document, Schema } from 'mongoose';
+import mongoose, { Document, Schema, Types } from 'mongoose';
+import { tenantPlugin } from '../tenancy';
 
 export interface IAlert extends Document {
+  clinicId:           Types.ObjectId;
   locationId:         string;
   alert_type:         string;
   severity:           'critical' | 'warning' | 'info';
@@ -20,6 +22,7 @@ export interface IAlert extends Document {
 
 const AlertSchema = new Schema<IAlert>(
   {
+    clinicId:           { type: Schema.Types.ObjectId, ref: 'Clinic', required: true, index: true },
     locationId:         { type: String, required: true, index: true },
     alert_type:         { type: String, required: true },
     severity:           { type: String, enum: ['critical', 'warning', 'info'], required: true },
@@ -37,4 +40,9 @@ const AlertSchema = new Schema<IAlert>(
   { timestamps: true }
 );
 
+AlertSchema.index({ clinicId: 1, createdAt: -1 });
+AlertSchema.index({ clinicId: 1, is_resolved: 1, createdAt: -1 });
+AlertSchema.index({ clinicId: 1, severity: 1, createdAt: -1 });
+AlertSchema.index({ clinicId: 1, alert_type: 1, createdAt: -1 });
+AlertSchema.plugin(tenantPlugin);
 export const Alert = mongoose.model<IAlert>('Alert', AlertSchema);

@@ -1,0 +1,449 @@
+import { Router, Request, Response } from 'express';
+import { Types } from 'mongoose';
+import { authenticate } from '../middleware/auth';
+import { asyncHandler, Errors } from '../middleware/errorHandler';
+import { Appointment, Patient, Provider, ProviderAvailability, Room, Treatment } from '../models';
+import { getDateRange } from '../utils/dateRange';
+
+const router = Router();
+router.use(authenticate);
+
+function getClinicFilter(req: Request) {
+  return req.user?.clinicId ? { clinicId: new Types.ObjectId(req.user.clinicId) } : {};
+}
+
+function normalizeRoomDoc(room: any) {
+  const id = room._id?.toString() || room.id;
+  return {
+    id,
+    _id: id,
+    name: room.name || '',
+    capacity: room.capacity || 1,
+    capacity_type: room.capacity_type || 'standard',
+    resourceType: 'rooms',
+    equipment: (room.equipmentIds || []).map((e: any) => e.toString()),
+    restrictions: room.restrictions || '',
+    status: room.status || 'active',
+    is_active: room.status === 'active',
+    isActive: room.status === 'active',
+    createdAt: room.createdAt,
+    updatedAt: room.updatedAt,
+  };
+}
+
+// ── Appointments ─────────────────────────────────────────────────────────────
+
+router.get(
+  '/appointments',
+  asyncHandler(async (req: Request, res: Response) => {
+    const filter: any = getClinicFilter(req);
+
+    if (req.query.startTime || req.query.endTime || req.query.startDate || req.query.endDate) {
+      const range = getDateRange(req);
+      filter.startsAt = {
+        $gte: req.query.startTime ? new Date(String(req.query.startTime)) : range.start,
+        $lte: req.query.endTime ? new Date(String(req.query.endTime)) : range.end,
+      };
+    }
+
+    const limit = Math.min(Number(req.query.limit) || 200, 500);
+    const rows = await Appointment.find(filter)
+      .populate('patientId', 'firstName lastName name email phone')
+      .populate('providerId', 'displayName name firstName lastName email')
+      .populate('treatmentId', 'name price duration_minutes durationMinutes category')
+      .populate('roomId', 'name')
+      .sort({ startsAt: -1 })
+      .limit(limit)
+      .lean();
+
+    const mapped = rows.map((r: any) => {
+      const patient = typeof r.patientId === 'object' && r.patientId ? r.patientId : null;
+      const provider = typeof r.providerId === 'object' && r.providerId ? r.providerId : null;
+      const treatment = typeof r.treatmentId === 'object' && r.treatmentId ? r.treatmentId : null;
+      const room = typeof r.roomId === 'object' && r.roomId ? r.roomId : null;
+
+      const patientName = patient
+        ? ([patient.firstName, patient.lastName].filter(Boolean).join(' ') || patient.name || patient.email || 'Patient')
+        : (r.patient_name || 'Patient');
+      const providerName = provider
+        ? (provider.displayName || provider.name || [provider.firstName, provider.lastName].filter(Boolean).join(' ') || provider.email || 'Provider')
+        : (r.provider_name || 'Provider');
+      const treatmentName = treatment ? (treatment.name || 'Treatment') : (r.treatment_name || 'Treatment');
+      const roomName = room ? (room.name || 'Standard Room') : (r.room_name || 'Standard Room');
+      const revenue = (r.priceCents ? r.priceCents / 100 : 0) || r.revenue || (treatment?.price ? Number(treatment.price) : 0) || 0;
+      const durationMins = r.duration_minutes || (r.startsAt && r.endsAt ? Math.round((new Date(r.endsAt).getTime() - new Date(r.startsAt).getTime()) / 60000) : 60);
+
+      return {
+        ...r,
+        id: r._id.toString(),
+        patient_name: patientName,
+        contactName: patientName,
+        provider_name: providerName,
+        treatment_name: treatmentName,
+        room_name: roomName,
+        revenue,
+        duration_minutes: durationMins,
+      };
+    });
+
+    res.json({
+      success: true,
+      data: mapped,
+      events: mapped,
+      appointments: mapped,
+      meta: { total: mapped.length },
+    });
+  })
+);
+
+router.get(
+  '/appointments/:id',
+  asyncHandler(async (req: Request, res: Response) => {
+    let row: any = null;
+    if (Types.ObjectId.isValid(req.params.id)) {
+      row = await Appointment.findById(req.params.id)
+        .populate('patientId')
+        .populate('providerId')
+        .populate('treatmentId')
+        .populate('roomId')
+        .lean();
+    }
+    if (!row) {
+      row = await Appointment.findOne({ externalId: req.params.id })
+        .populate('patientId')
+        .populate('providerId')
+        .populate('treatmentId')
+        .populate('roomId')
+        .lean();
+    }
+    if (!row) throw Errors.NotFound('Appointment not found');
+    res.json({ success: true, data: { ...row, id: row._id.toString() } });
+  })
+);
+
+router.post(
+  '/appointments',
+  asyncHandler(async (req: Request, res: Response) => {
+    const clinicId = req.user!.clinicId;
+    let { providerId, patientId, treatmentId, roomId, startsAt, endsAt, priceCents, revenue, notes, status } = req.body;
+
+    // Resolve or fallback providerId
+    if (!providerId || !Types.ObjectId.isValid(providerId)) {
+      const defaultProvider = await Provider.findOne({ clinicId });
+      if (defaultProvider) {
+        providerId = defaultProvider._id;
+      } else {
+        throw Errors.BadRequest('A valid providerId is required');
+      }
+    }
+
+    // Resolve or fallback patientId
+    if (!patientId || !Types.ObjectId.isValid(patientId)) {
+      const patientName = req.body.patient_name || req.body.patientName || 'Walk-in Patient';
+      const parts = patientName.trim().split(/\s+/);
+      const firstName = parts[0] || 'Walk-in';
+      const lastName = parts.slice(1).join(' ') || 'Patient';
+      const newPatient = await Patient.create({
+        clinicId,
+        firstName,
+        lastName,
+        email: req.body.email || req.body.patientEmail || null,
+        phone: req.body.phone || req.body.patientPhone || null,
+        status: 'active',
+      });
+      patientId = newPatient._id;
+    }
+
+    // Resolve or fallback treatmentId
+    if (!treatmentId || !Types.ObjectId.isValid(treatmentId)) {
+      const defaultTreatment = await Treatment.findOne({ clinicId });
+      if (defaultTreatment) {
+        treatmentId = defaultTreatment._id;
+        if (!priceCents && !revenue) revenue = defaultTreatment.price;
+      } else {
+        const createdTreatment = await Treatment.create({
+          clinicId,
+          name: req.body.treatment_name || 'Standard Consultation',
+          price: Number(revenue) || 150,
+          duration_minutes: Number(req.body.duration_minutes) || 60,
+          category: 'mid_ticket',
+        });
+        treatmentId = createdTreatment._id;
+      }
+    }
+
+    if (!startsAt) {
+      startsAt = new Date().toISOString();
+    }
+    const start = new Date(startsAt);
+    const durationMinutes = Number(req.body.duration_minutes) || 60;
+    const end = endsAt ? new Date(endsAt) : new Date(start.getTime() + durationMinutes * 60000);
+
+    if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start) {
+      throw Errors.BadRequest('A valid appointment date range is required');
+    }
+
+    const calculatedPriceCents = priceCents ? Number(priceCents) : revenue ? Math.round(Number(revenue) * 100) : 15000;
+
+    const row = await Appointment.create({
+      clinicId,
+      providerId,
+      patientId,
+      treatmentId,
+      roomId: roomId && Types.ObjectId.isValid(roomId) ? roomId : null,
+      startsAt: start,
+      endsAt: end,
+      priceCents: calculatedPriceCents,
+      notes: notes || null,
+      status: status || 'booked',
+    });
+
+    const populated = await Appointment.findById(row._id)
+      .populate('patientId', 'firstName lastName name email phone')
+      .populate('providerId', 'displayName name firstName lastName email')
+      .populate('treatmentId', 'name price duration_minutes durationMinutes category')
+      .populate('roomId', 'name')
+      .lean();
+
+    const data = { ...(populated || row.toObject()), id: row._id.toString() };
+    res.status(201).json({ success: true, data });
+  })
+);
+
+router.delete(
+  '/appointments/:id',
+  asyncHandler(async (req: Request, res: Response) => {
+    await Appointment.findByIdAndDelete(req.params.id);
+    res.json({ success: true, data: null });
+  })
+);
+
+// ── Resources (Rooms) ────────────────────────────────────────────────────────
+
+router.get(
+  '/resources',
+  asyncHandler(async (req: Request, res: Response) => {
+    const filter = getClinicFilter(req);
+    const rooms = await Room.find(filter).lean();
+    const normalized = rooms.map(normalizeRoomDoc);
+    res.json({
+      success: true,
+      data: normalized,
+      resources: normalized,
+      meta: { total: normalized.length },
+    });
+  })
+);
+
+router.post(
+  '/resources',
+  asyncHandler(async (req: Request, res: Response) => {
+    const { name, capacity, equipmentIds, capacity_type } = req.body;
+    if (!name || !String(name).trim()) {
+      throw Errors.BadRequest('Resource name is required');
+    }
+
+    const clinicId = req.user?.clinicId;
+    if (!clinicId) throw Errors.Unauthorized('Clinic context is required');
+
+    const room = await Room.create({
+      clinicId,
+      name: String(name).trim(),
+      capacity: Number(capacity) || 1,
+      equipmentIds: Array.isArray(equipmentIds) ? equipmentIds : [],
+      status: 'active',
+    });
+
+    const normalized = normalizeRoomDoc({
+      ...room.toObject(),
+      capacity_type: capacity_type || 'standard',
+    });
+
+    res.status(201).json({
+      success: true,
+      data: normalized,
+      resource: normalized,
+      id: normalized.id,
+    });
+  })
+);
+
+router.get(
+  '/resources/:id',
+  asyncHandler(async (req: Request, res: Response) => {
+    let room: any = null;
+    if (Types.ObjectId.isValid(req.params.id)) {
+      room = await Room.findById(req.params.id).lean();
+    }
+    if (!room) {
+      room = await Room.findOne({ 'externalRefs.externalId': req.params.id }).lean();
+    }
+    if (!room) throw Errors.NotFound('Resource not found');
+    res.json({ success: true, data: normalizeRoomDoc(room) });
+  })
+);
+
+router.put(
+  '/resources/:id',
+  asyncHandler(async (req: Request, res: Response) => {
+    const updates: any = {};
+    if (req.body.name) updates.name = String(req.body.name).trim();
+    if (req.body.capacity !== undefined) updates.capacity = Number(req.body.capacity) || 1;
+    if (req.body.status) updates.status = req.body.status;
+
+    const room = await Room.findByIdAndUpdate(req.params.id, { $set: updates }, { new: true }).lean();
+    if (!room) throw Errors.NotFound('Resource not found');
+    res.json({ success: true, data: normalizeRoomDoc(room) });
+  })
+);
+
+router.delete(
+  '/resources/:id',
+  asyncHandler(async (req: Request, res: Response) => {
+    const deleted = await Room.findByIdAndDelete(req.params.id);
+    if (!deleted) throw Errors.NotFound('Resource not found');
+    res.json({ success: true, data: { id: req.params.id, deleted: true } });
+  })
+);
+
+// ── Providers & Calendars ───────────────────────────────────────────────────
+
+router.get(
+  '/providers',
+  asyncHandler(async (req: Request, res: Response) => {
+    const filter: any = { status: 'active', ...getClinicFilter(req) };
+    const providers = await Provider.find(filter).lean();
+    const mapped = providers.map((p: any) => ({
+      ...p,
+      id: p._id.toString(),
+      name: p.displayName || p.name || 'Provider',
+    }));
+    res.json({ success: true, data: mapped, providers: mapped });
+  })
+);
+
+router.post('/providers', asyncHandler(async (req: Request, res: Response) => {
+  const displayName = String(req.body.displayName || req.body.name || '').trim();
+  if (!displayName) throw Errors.BadRequest('Provider name is required');
+  const provider = await Provider.create({ clinicId: req.user!.clinicId, displayName, email: req.body.email || null, phone: req.body.phone || null, qualifications: req.body.qualifications || [], status: 'active' });
+  res.status(201).json({ success: true, data: { ...provider.toObject(), id: provider._id.toString() } });
+}));
+
+router.put('/providers/:id', asyncHandler(async (req: Request, res: Response) => {
+  const update: Record<string, unknown> = {};
+  for (const key of ['displayName', 'email', 'phone', 'qualifications', 'status']) if (req.body[key] !== undefined) update[key] = req.body[key];
+  const provider = await Provider.findByIdAndUpdate(req.params.id, { $set: update }, { new: true, runValidators: true }).lean();
+  if (!provider) throw Errors.NotFound('Provider not found');
+  res.json({ success: true, data: { ...provider, id: provider._id.toString() } });
+}));
+
+router.delete('/providers/:id', asyncHandler(async (req: Request, res: Response) => {
+  const provider = await Provider.findByIdAndUpdate(req.params.id, { $set: { status: 'inactive', deletedAt: new Date() } }, { new: true }).lean();
+  if (!provider) throw Errors.NotFound('Provider not found');
+  res.json({ success: true, data: { id: req.params.id, deleted: true } });
+}));
+
+router.get(
+  '/calendars',
+  asyncHandler(async (req: Request, res: Response) => {
+    const filter = getClinicFilter(req);
+    const rooms = await Room.find(filter).lean();
+    res.json({
+      success: true,
+      data: {
+        calendars: rooms.map((room: any) => ({
+          id: room._id.toString(),
+          name: room.name,
+        })),
+      },
+    });
+  })
+);
+
+router.get(
+  '/availability/:providerId',
+  asyncHandler(async (req: Request, res: Response) => {
+    const availability = await ProviderAvailability.findOne({ providerId: req.params.providerId }).lean();
+    res.json({ success: true, data: availability || { providerId: req.params.providerId, timezone: 'UTC', slotIntervalMinutes: 15, windows: [], blockedDates: [] } });
+  })
+);
+
+router.put(
+  '/availability/:providerId',
+  asyncHandler(async (req: Request, res: Response) => {
+    const provider = await Provider.findById(req.params.providerId).lean();
+    if (!provider) throw Errors.NotFound('Provider not found');
+    const windows = Array.isArray(req.body.windows) ? req.body.windows : [];
+    const availability = await ProviderAvailability.findOneAndUpdate(
+      { providerId: req.params.providerId },
+      {
+        $set: {
+          timezone: String(req.body.timezone || 'UTC'),
+          slotIntervalMinutes: Number(req.body.slotIntervalMinutes) || 15,
+          windows,
+          blockedDates: Array.isArray(req.body.blockedDates) ? req.body.blockedDates.map((value: string) => new Date(value)) : [],
+        },
+        $setOnInsert: { clinicId: req.user!.clinicId, providerId: req.params.providerId },
+      },
+      { upsert: true, new: true, runValidators: true }
+    ).lean();
+    res.json({ success: true, data: availability });
+  })
+);
+
+router.get(
+  '/free-slots/:providerId',
+  asyncHandler(async (req: Request, res: Response) => {
+    const date = String(req.query.date || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw Errors.BadRequest('date must use YYYY-MM-DD');
+    const durationFromQuery = Number(req.query.durationMinutes);
+    let durationMinutes = Number.isInteger(durationFromQuery) && durationFromQuery > 0 ? durationFromQuery : 60;
+    if (req.query.treatmentId) {
+      const treatment = await Treatment.findById(String(req.query.treatmentId)).lean();
+      if (!treatment) throw Errors.NotFound('Treatment not found');
+      durationMinutes = treatment.durationMinutes || treatment.duration_minutes || 60;
+    }
+    const offsetMinutes = Number(req.query.timezoneOffsetMinutes) || 0;
+    const availability = await ProviderAvailability.findOne({ providerId: req.params.providerId }).lean();
+    if (!availability) {
+      res.json({ success: true, data: { slots: [], message: 'No availability has been configured for this provider.' } });
+      return;
+    }
+
+    const [year, month, day] = date.split('-').map(Number);
+    const dayOfWeek = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+    const blocked = availability.blockedDates.some((value) => value.toISOString().slice(0, 10) === date);
+    if (blocked) {
+      res.json({ success: true, data: { slots: [], message: 'Provider is unavailable on the selected date.' } });
+      return;
+    }
+
+    const toUtc = (minute: number) => new Date(Date.UTC(year, month - 1, day, Math.floor(minute / 60), minute % 60) + offsetMinutes * 60_000);
+    const dayWindows = availability.windows.filter((window) => window.dayOfWeek === dayOfWeek);
+    if (dayWindows.length === 0) {
+      res.json({ success: true, data: { slots: [], message: 'No available slots found for the selected date and provider.' } });
+      return;
+    }
+    const dayStart = toUtc(0);
+    const dayEnd = toUtc(1440);
+    const appointments = await Appointment.find({
+      providerId: req.params.providerId,
+      status: { $nin: ['cancelled', 'no_show'] },
+      startsAt: { $lt: dayEnd },
+      endsAt: { $gt: dayStart },
+    }).select('startsAt endsAt').lean();
+    const interval = availability.slotIntervalMinutes || 15;
+    const slots: Array<{ start: string; end: string }> = [];
+    for (const window of dayWindows) {
+      for (let minute = window.startMinute; minute + durationMinutes <= window.endMinute; minute += interval) {
+        const start = toUtc(minute);
+        const end = toUtc(minute + durationMinutes);
+        const overlaps = appointments.some((appointment) => appointment.startsAt < end && appointment.endsAt > start);
+        if (!overlaps && start > new Date()) slots.push({ start: start.toISOString(), end: end.toISOString() });
+      }
+    }
+    res.json({ success: true, data: { slots, message: slots.length ? null : 'No available slots found for the selected date and provider.' } });
+  })
+);
+
+export default router;

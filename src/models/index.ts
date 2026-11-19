@@ -7,3 +7,10 @@ export * from './people';
 export * from './reporting';
 export * from './scheduling';
 export * from './tenancy';
+export * from './Alert';
+export * from './ClinicKpiGoal';
+export * from './Equipment';
+export * from './ProviderTreatmentOverride';
+export * from './Treatment';
+export * from './User';
+

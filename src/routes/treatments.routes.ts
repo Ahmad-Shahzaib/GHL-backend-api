@@ -23,14 +23,22 @@ function assignRphTier(rph: number): number {
 
 // ── Routes ─────────────────────────────────────────────────────────────────
 
+router.get('/search', authenticate, asyncHandler(async (req: Request, res: Response) => {
+  const query = String(req.query.q || '').trim();
+  const limit = Math.min(Number(req.query.limit) || 20, 100);
+  const match: Record<string, unknown> = { isActive: true };
+  if (query) match.$or = [{ name: { $regex: query, $options: 'i' } }, { category: { $regex: query, $options: 'i' } }, { provider_qualification: { $regex: query, $options: 'i' } }];
+  const data = await Treatment.aggregate([{ $match: match }, { $sort: { name: 1 } }, { $limit: limit }, { $project: { name: 1, category: 1, price: { $divide: [{ $ifNull: ['$priceCents', { $multiply: ['$price', 100] }] }, 100] }, duration_minutes: { $ifNull: ['$durationMinutes', '$duration_minutes'] }, revenue_per_hour: 1, rph_tier: 1 } }]);
+  res.json({ success: true, data });
+}));
+
 // GET all treatments
 router.get('/', authenticate, asyncHandler(async (req: Request, res: Response) => {
-  const locationId = req.query.locationId as string || (req as any).user?.locationId || '';
   const category   = req.query.category as string | undefined;
   const page       = parseInt(req.query.page  as string) || 1;
   const limit      = Math.min(parseInt(req.query.limit as string) || 100, 500);
 
-  const filter: any = { locationId };
+  const filter: any = { isActive: true };
   if (category) filter.category = category;
 
   const [treatments, total] = await Promise.all([
@@ -54,7 +62,7 @@ router.get('/:id', authenticate, asyncHandler(async (req: Request, res: Response
 
 // POST create treatment
 router.post('/', authenticate, asyncHandler(async (req: Request, res: Response) => {
-  const locationId = req.query.locationId as string || (req as any).user?.locationId || '';
+  const locationId = req.user?.locationId || req.user!.clinicId;
   const {
     name, category, price, duration_minutes,
     buffer_minutes, setup_minutes,
@@ -72,6 +80,7 @@ router.post('/', authenticate, asyncHandler(async (req: Request, res: Response) 
   const rph = calcRph(parseFloat(price), parseFloat(duration_minutes), buf, stp);
 
   const treatment = await Treatment.create({
+    clinicId: req.user!.clinicId,
     locationId,
     name,
     category,

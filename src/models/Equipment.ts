@@ -1,6 +1,10 @@
-import mongoose, { Document, Schema } from 'mongoose';
+import mongoose, { Document, Schema, Types } from 'mongoose';
+import { tenantPlugin } from '../tenancy';
 
 export interface IEquipment extends Document {
+  clinicId: Types.ObjectId;
+  externalId?: string;
+  monthlyCostCents?: number;
   locationId:     string;
   name:           string;
   is_fully_paid:  boolean;
@@ -11,6 +15,9 @@ export interface IEquipment extends Document {
 
 const EquipmentSchema = new Schema<IEquipment>(
   {
+    clinicId:         { type: Schema.Types.ObjectId, ref: 'Clinic', required: true, index: true },
+    externalId:       { type: String, trim: true },
+    monthlyCostCents: { type: Number, min: 0, validate: Number.isInteger },
     locationId:    { type: String, required: true, index: true },
     name:          { type: String, required: true },
     is_fully_paid: { type: Boolean, default: false },
@@ -19,4 +26,11 @@ const EquipmentSchema = new Schema<IEquipment>(
   { timestamps: true }
 );
 
+EquipmentSchema.plugin(tenantPlugin);
+EquipmentSchema.index(
+  { clinicId: 1, externalId: 1 },
+  { unique: true, partialFilterExpression: { externalId: { $type: 'string' } } }
+);
+EquipmentSchema.index({ clinicId: 1, name: 1 });
+EquipmentSchema.index({ clinicId: 1, createdAt: 1 });
 export const Equipment = mongoose.model<IEquipment>('Equipment', EquipmentSchema);

@@ -1,0 +1,2 @@
+external_id,patient_external_id,provider_external_id,treatment_external_id,start_at,end_at,status,price
+appointment-001,patient-001,provider-001,treatment-001,2026-12-01T10:00:00Z,2026-12-01T11:00:00Z,completed,199.99

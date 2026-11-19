@@ -1,5 +1,3 @@
-export * from './gohighlevel.types';
-
 // API Response Types
 export interface ApiResponse<T> {
   success: boolean;
@@ -54,17 +52,20 @@ export interface OpportunityFilterParams extends PaginationParams {
 // Auth Types
 export interface AuthUser {
   id: string;
+  clinicId: string;
   email: string;
   firstName?: string;
   lastName?: string;
   locationId?: string;
   companyId?: string;
   permissions: string[];
-  role?: 'user' | 'admin' | 'superadmin';
+  role: 'owner' | 'staff' | 'superadmin';
 }
 
 export interface JWTPayload {
   userId: string;
+  clinicId: string;
+  role: 'owner' | 'staff' | 'superadmin';
   email: string;
   locationId?: string;
   companyId?: string;

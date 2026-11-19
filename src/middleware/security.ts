@@ -1,5 +1,6 @@
 import helmet from 'helmet';
 import cors from 'cors';
+import { rateLimit } from 'express-rate-limit';
 import { config } from '../config';
 import { logger } from '../utils/logger';
 
@@ -72,21 +73,37 @@ export const corsMiddleware = cors({
 /**
  * Rate limiting configuration
  */
-// TEMP: Rate limiting disabled for debugging 429 behavior. Re-enable after investigation.
-export const rateLimiter = (_req: any, _res: any, next: any): void => next();
+export const rateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 300,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { success: false, error: { code: 'RATE_LIMITED', message: 'Too many requests. Please try again later.' } },
+});
 
 /**
  * Stricter rate limiting for auth endpoints
  */
-// TEMP: Rate limiting disabled for debugging 429 behavior. Re-enable after investigation.
-export const authRateLimiter = (_req: any, _res: any, next: any): void => next();
+export const authRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  message: { success: false, error: { code: 'AUTH_RATE_LIMITED', message: 'Too many authentication attempts. Please try again later.' } },
+});
 
 /**
  * Rate limiting for workflow endpoints
  * Prevents abuse of computationally expensive operations
  */
-// TEMP: Rate limiting disabled for debugging 429 behavior. Re-enable after investigation.
-export const workflowRateLimiter = (_req: any, _res: any, next: any): void => next();
+export const workflowRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { success: false, error: { code: 'WORKFLOW_RATE_LIMITED', message: 'Workflow request limit exceeded. Please try again shortly.' } },
+});
 
 /**
  * Request sanitization middleware

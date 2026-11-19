@@ -1,4 +1,5 @@
 import mongoose, { Document, Schema } from 'mongoose';
+import { tenantPlugin } from '../tenancy';
 
 export interface IProviderTreatmentOverride extends Document {
   locationId:            string;
@@ -23,6 +24,8 @@ ProviderTreatmentOverrideSchema.index(
   { locationId: 1, provider_name: 1, treatment_name: 1 },
   { unique: true }
 );
+
+ProviderTreatmentOverrideSchema.plugin(tenantPlugin);
 
 export const ProviderTreatmentOverride = mongoose.model<IProviderTreatmentOverride>(
   'ProviderTreatmentOverride',

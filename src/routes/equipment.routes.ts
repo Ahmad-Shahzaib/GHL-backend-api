@@ -1,88 +1,16 @@
-import { Router, Request, Response } from 'express';
-import { logger } from '../utils/logger';
+import { Router } from 'express';
 import { Equipment } from '../models/Equipment';
+import { asyncHandler, Errors } from '../middleware/errorHandler';
+import { getDateRange } from '../utils/dateRange';
 
 const router = Router();
-
-// GET /api/equipment?locationId=xxx
-router.get('/', async (req: Request, res: Response) => {
-  try {
-    const { locationId } = req.query;
-    if (!locationId) {
-      res.status(400).json({ success: false, error: 'locationId is required' });
-      return;
-    }
-    const equipment = await Equipment.find({ locationId: String(locationId) }).sort({ createdAt: 1 }).lean();
-    res.json({ success: true, data: equipment });
-  } catch (error) {
-    logger.error('Error fetching equipment:', error);
-    res.status(500).json({ success: false, error: 'Failed to fetch equipment' });
-  }
-});
-
-// POST /api/equipment?locationId=xxx
-router.post('/', async (req: Request, res: Response) => {
-  try {
-    const locationId = (req.query.locationId as string) || req.body.locationId;
-    if (!locationId) {
-      res.status(400).json({ success: false, error: 'locationId is required' });
-      return;
-    }
-    const { name, is_fully_paid, monthly_cost } = req.body;
-    if (!name?.trim()) {
-      res.status(400).json({ success: false, error: 'Machine name is required' });
-      return;
-    }
-    const item = await Equipment.create({
-      locationId,
-      name: name.trim(),
-      is_fully_paid: is_fully_paid ?? true,
-      monthly_cost:  is_fully_paid ? 0 : (parseFloat(monthly_cost) || 0),
-    });
-    res.status(201).json({ success: true, data: item });
-  } catch (error) {
-    logger.error('Error creating equipment:', error);
-    res.status(500).json({ success: false, error: 'Failed to create equipment' });
-  }
-});
-
-// PATCH /api/equipment/:id
-router.patch('/:id', async (req: Request, res: Response) => {
-  try {
-    const { name, is_fully_paid, monthly_cost } = req.body;
-    const update: Record<string, any> = {};
-    if (name         !== undefined) update.name          = name.trim();
-    if (is_fully_paid !== undefined) {
-      update.is_fully_paid = is_fully_paid;
-      update.monthly_cost  = is_fully_paid ? 0 : (parseFloat(monthly_cost) || 0);
-    } else if (monthly_cost !== undefined) {
-      update.monthly_cost = parseFloat(monthly_cost) || 0;
-    }
-    const updated = await Equipment.findByIdAndUpdate(req.params.id, update, { new: true }).lean();
-    if (!updated) {
-      res.status(404).json({ success: false, error: 'Equipment not found' });
-      return;
-    }
-    res.json({ success: true, data: updated });
-  } catch (error) {
-    logger.error('Error updating equipment:', error);
-    res.status(500).json({ success: false, error: 'Failed to update equipment' });
-  }
-});
-
-// DELETE /api/equipment/:id
-router.delete('/:id', async (req: Request, res: Response) => {
-  try {
-    const deleted = await Equipment.findByIdAndDelete(req.params.id);
-    if (!deleted) {
-      res.status(404).json({ success: false, error: 'Equipment not found' });
-      return;
-    }
-    res.json({ success: true, data: { message: 'Equipment deleted' } });
-  } catch (error) {
-    logger.error('Error deleting equipment:', error);
-    res.status(500).json({ success: false, error: 'Failed to delete equipment' });
-  }
-});
-
+router.get('/roi', asyncHandler(async (req, res) => {
+  const range = getDateRange(req); const days = Math.max(1, Math.ceil((range.end.getTime() - range.start.getTime()) / 86400000));
+  const data = await Equipment.aggregate([{ $lookup: { from: 'treatments', let: { equipmentName: '$name', clinicId: '$clinicId' }, pipeline: [{ $match: { $expr: { $and: [{ $eq: ['$clinicId', '$$clinicId'] }, { $in: ['$$equipmentName', '$required_equipment'] }] } } }, { $project: { _id: 1 } }], as: 'treatments' } }, { $lookup: { from: 'appointments', let: { treatmentIds: '$treatments._id', clinicId: '$clinicId' }, pipeline: [{ $match: { $expr: { $and: [{ $eq: ['$clinicId', '$$clinicId'] }, { $in: ['$treatmentId', '$$treatmentIds'] }, { $gte: ['$startsAt', range.start] }, { $lte: ['$startsAt', range.end] }, { $eq: ['$status', 'completed'] }] } } }, { $group: { _id: null, revenueCents: { $sum: '$priceCents' }, appointments: { $sum: 1 } } }], as: 'usage' } }, { $set: { usage: { $ifNull: [{ $first: '$usage' }, { revenueCents: 0, appointments: 0 }] }, costCents: { $ifNull: ['$monthlyCostCents', { $round: { $multiply: ['$monthly_cost', 100] } }] } } }, { $project: { name: 1, appointments: '$usage.appointments', revenue: { $divide: ['$usage.revenueCents', 100] }, cost: { $divide: [{ $multiply: ['$costCents', days / 30.4375] }, 100] }, roiPercent: { $cond: [{ $gt: ['$costCents', 0] }, { $multiply: [{ $divide: [{ $subtract: ['$usage.revenueCents', { $multiply: ['$costCents', days / 30.4375] }] }, { $multiply: ['$costCents', days / 30.4375] }] }, 100] }, null] } } }]);
+  res.json({ success: true, data, dateRange: { startDate: range.start.toISOString(), endDate: range.end.toISOString() } });
+}));
+router.get('/', asyncHandler(async (_req, res) => res.json({ success: true, data: await Equipment.find().sort({ createdAt: 1 }).lean() })));
+router.post('/', asyncHandler(async (req, res) => { const { name, is_fully_paid = true } = req.body; if (!String(name || '').trim()) throw Errors.BadRequest('Machine name is required'); const monthlyCost = is_fully_paid ? 0 : Number(req.body.monthly_cost || 0); if (!Number.isFinite(monthlyCost) || monthlyCost < 0) throw Errors.BadRequest('monthly_cost must be a positive number'); const data = await Equipment.create({ clinicId: req.user!.clinicId, locationId: req.user!.clinicId, name: String(name).trim(), is_fully_paid, monthly_cost: monthlyCost, monthlyCostCents: Math.round(monthlyCost * 100) }); res.status(201).json({ success: true, data }); }));
+router.patch('/:id', asyncHandler(async (req, res) => { const update: Record<string, unknown> = {}; if (req.body.name !== undefined) update.name = String(req.body.name).trim(); if (req.body.is_fully_paid !== undefined) update.is_fully_paid = Boolean(req.body.is_fully_paid); if (req.body.monthly_cost !== undefined || req.body.is_fully_paid === true) { const monthlyCost = req.body.is_fully_paid === true ? 0 : Number(req.body.monthly_cost); if (!Number.isFinite(monthlyCost) || monthlyCost < 0) throw Errors.BadRequest('monthly_cost must be a positive number'); update.monthly_cost = monthlyCost; update.monthlyCostCents = Math.round(monthlyCost * 100); } const data = await Equipment.findByIdAndUpdate(req.params.id, { $set: update }, { new: true, runValidators: true }).lean(); if (!data) throw Errors.NotFound('Equipment not found'); res.json({ success: true, data }); }));
+router.delete('/:id', asyncHandler(async (req, res) => { const data = await Equipment.findByIdAndDelete(req.params.id); if (!data) throw Errors.NotFound('Equipment not found'); res.json({ success: true, data: { message: 'Equipment deleted' } }); }));
 export default router;

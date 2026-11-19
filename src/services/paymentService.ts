@@ -2,9 +2,8 @@ import Stripe from 'stripe';
 import { config } from '../config';
 import { Errors } from '../middleware/errorHandler';
 
-// @ts-ignore
 const stripe = config.STRIPE_SECRET_KEY
-  ? new (Stripe as any)(config.STRIPE_SECRET_KEY, { apiVersion: '2023-11-15' })
+  ? new Stripe(config.STRIPE_SECRET_KEY, { apiVersion: '2026-03-25.dahlia' })
   : undefined;
 
 const planPriceMap: Record<'basic' | 'pro' | 'agency', string | undefined> = {
@@ -14,9 +13,14 @@ const planPriceMap: Record<'basic' | 'pro' | 'agency', string | undefined> = {
 };
 
 class PaymentService {
+  isConfigured(): boolean {
+    const key = config.STRIPE_SECRET_KEY || '';
+    return Boolean(key && !key.includes('xxxxxxxx') && (key.startsWith('sk_test_') || key.startsWith('sk_live_')));
+  }
+
   private ensureStripe(): any {
-    if (!stripe) {
-      throw Errors.ServiceUnavailable('Stripe is not configured for payments');
+    if (!stripe || !this.isConfigured()) {
+      throw Errors.ServiceUnavailable('Stripe is not configured for payments. Please configure a valid STRIPE_SECRET_KEY.');
     }
     return stripe;
   }
@@ -28,35 +32,172 @@ class PaymentService {
       if (customer.deleted) throw Errors.NotFound('Stripe customer not found');
       return customer;
     } catch (error: any) {
+      if (error instanceof Error && error.message.includes('not found')) throw Errors.NotFound('Stripe customer not found');
       if (error?.type === 'StripeInvalidRequestError') throw Errors.NotFound('Stripe customer not found');
-      throw error;
+      throw Errors.BadRequest(error?.message || 'Failed to retrieve Stripe customer');
     }
   }
 
-  async createCustomer(data: { email: string; name: string; phone: string }) {
+  async createCustomer(data: { email: string; name: string; phone?: string; metadata?: Record<string, string> }) {
     const stripeClient = this.ensureStripe();
-    return stripeClient.customers.create({ email: data.email, name: data.name, phone: data.phone });
+    try {
+      return await stripeClient.customers.create({
+        email: data.email,
+        name: data.name,
+        phone: data.phone,
+        metadata: data.metadata || {},
+      });
+    } catch (error: any) {
+      throw Errors.BadRequest(error?.message || 'Failed to create Stripe customer');
+    }
   }
 
-  async createCheckoutSession(data: { customerId: string; userId: string; plan: 'basic' | 'pro' | 'agency' }) {
+  async createCheckoutSession(data: {
+    customerId: string;
+    userId: string;
+    clinicId?: string;
+    plan: 'basic' | 'pro' | 'agency';
+    successUrl?: string;
+    cancelUrl?: string;
+  }) {
     const stripeClient = this.ensureStripe();
     const priceId = planPriceMap[data.plan];
-    if (!priceId) throw Errors.ServiceUnavailable(`Stripe price ID is not configured for plan: ${data.plan}`);
-    return stripeClient.checkout.sessions.create({
-      customer:             data.customerId,
-      client_reference_id:  data.userId,
-      payment_method_types: ['card'],
-      line_items: [{ price: priceId, quantity: 1 }],
-      mode:        'subscription',
-      success_url: config.STRIPE_SUCCESS_URL,
-      cancel_url:  config.STRIPE_CANCEL_URL,
-      metadata:    { userId: data.userId },
-    });
+    if (!priceId || priceId.includes('id_here')) {
+      throw Errors.ServiceUnavailable(`Stripe price ID is not configured for plan: ${data.plan}`);
+    }
+    try {
+      return await stripeClient.checkout.sessions.create({
+        customer:             data.customerId,
+        client_reference_id:  data.userId,
+        payment_method_types: ['card'],
+        payment_method_collection: 'always',
+        billing_address_collection: 'required',
+        customer_update: { address: 'auto', name: 'auto' },
+        tax_id_collection: { enabled: true },
+        automatic_tax: { enabled: config.STRIPE_TAX_ENABLED },
+        allow_promotion_codes: true,
+        subscription_data: {
+          trial_period_days: 7,
+          metadata: {
+            userId: data.userId,
+            clinicId: data.clinicId || '',
+            plan: data.plan,
+          },
+        },
+        line_items: [{ price: priceId, quantity: 1 }],
+        mode:        'subscription',
+        success_url: data.successUrl || config.STRIPE_SUCCESS_URL,
+        cancel_url:  data.cancelUrl || config.STRIPE_CANCEL_URL,
+        metadata: {
+          userId: data.userId,
+          clinicId: data.clinicId || '',
+          plan: data.plan,
+        },
+      });
+    } catch (error: any) {
+      throw Errors.BadRequest(error?.message || 'Failed to create Stripe checkout session');
+    }
+  }
+
+  async createAndSendInvoice(data: {
+    customerId: string;
+    clinicId: string;
+    createdByUserId: string;
+    currency: string;
+    dueDays: number;
+    description?: string;
+    footer?: string;
+    idempotencyKey: string;
+    lineItems: Array<{ description: string; quantity: number; unitAmountCents: number; taxCode?: string }>;
+  }) {
+    const stripeClient = this.ensureStripe();
+    const metadata = { clinicId: data.clinicId, createdByUserId: data.createdByUserId };
+    try {
+      const invoice = await stripeClient.invoices.create({
+        customer: data.customerId,
+        collection_method: 'send_invoice',
+        days_until_due: data.dueDays,
+        auto_advance: false,
+        automatic_tax: { enabled: config.STRIPE_TAX_ENABLED },
+        description: data.description,
+        footer: data.footer,
+        metadata,
+      }, { idempotencyKey: `${data.idempotencyKey}:invoice` });
+
+      for (let index = 0; index < data.lineItems.length; index += 1) {
+        const item = data.lineItems[index];
+        await stripeClient.invoiceItems.create({
+          customer: data.customerId,
+          invoice: invoice.id,
+          currency: data.currency.toLowerCase(),
+          quantity: item.quantity,
+          unit_amount_decimal: String(item.unitAmountCents),
+          description: item.description,
+          tax_code: item.taxCode || config.STRIPE_DEFAULT_TAX_CODE,
+          metadata,
+        }, { idempotencyKey: `${data.idempotencyKey}:item:${index}` });
+      }
+
+      const finalized = await stripeClient.invoices.finalizeInvoice(invoice.id, { auto_advance: false }, {
+        idempotencyKey: `${data.idempotencyKey}:finalize`,
+      });
+      return await stripeClient.invoices.sendInvoice(finalized.id, {}, {
+        idempotencyKey: `${data.idempotencyKey}:send`,
+      });
+    } catch (error: any) {
+      throw Errors.BadRequest(error?.message || 'Failed to create and send Stripe invoice');
+    }
+  }
+
+  async listInvoices(customerId: string, limit = 25) {
+    return this.ensureStripe().invoices.list({ customer: customerId, limit });
   }
 
   async retrieveSession(sessionId: string) {
     const stripeClient = this.ensureStripe();
     return stripeClient.checkout.sessions.retrieve(sessionId, { expand: ['customer', 'subscription'] });
+  }
+
+  async retrieveSubscription(subscriptionId: string) {
+    const stripeClient = this.ensureStripe();
+    return stripeClient.subscriptions.retrieve(subscriptionId);
+  }
+
+  async changeSubscriptionPlan(
+    subscriptionId: string,
+    plan: 'basic' | 'pro' | 'agency',
+    idempotencyKey: string
+  ) {
+    const stripeClient = this.ensureStripe();
+    const priceId = planPriceMap[plan];
+    if (!priceId || priceId.includes('id_here')) {
+      throw Errors.ServiceUnavailable(`Stripe price ID is not configured for plan: ${plan}`);
+    }
+    const subscription = await stripeClient.subscriptions.retrieve(subscriptionId);
+    const item = subscription.items?.data?.[0];
+    if (!item?.id) throw Errors.BadRequest('Stripe subscription has no billable item');
+    return stripeClient.subscriptions.update(subscriptionId, {
+      items: [{ id: item.id, price: priceId, quantity: 1 }],
+      proration_behavior: 'create_prorations',
+      metadata: { ...subscription.metadata, plan },
+    }, { idempotencyKey });
+  }
+
+  async createCustomerPortalSession(customerId: string, returnUrl?: string) {
+    const stripeClient = this.ensureStripe();
+    return stripeClient.billingPortal.sessions.create({
+      customer: customerId,
+      return_url: returnUrl || `${config.FRONTEND_URL}/billing`,
+    });
+  }
+
+  constructWebhookEvent(payload: Buffer | string, signature: string, secret?: string) {
+    const stripeClient = this.ensureStripe();
+    const webhookSecret = secret || process.env.STRIPE_WEBHOOK_SECRET;
+    if (!webhookSecret) {
+      throw Errors.ServiceUnavailable('Stripe webhook secret is not configured');
+    }
+    return stripeClient.webhooks.constructEvent(payload, signature, webhookSecret);
   }
 }
 

@@ -21,7 +21,7 @@ router.get(
   authenticate,
   asyncHandler(async (req: Request, res: Response) => {
     // Check if user is superadmin
-    if (req.user?.role !== 'superadmin') {
+    if (req.user?.role !== 'owner') {
       throw Errors.Forbidden('Only superadmin can access this endpoint');
     }
 
@@ -147,7 +147,7 @@ router.post(
   '/admin/create',
   authenticate,
   asyncHandler(async (req: Request, res: Response) => {
-    if (req.user?.role !== 'superadmin') {
+    if (req.user?.role !== 'owner') {
       throw Errors.Forbidden('Only superadmin can create users');
     }
 
@@ -226,7 +226,7 @@ router.put(
   '/:id',
   authenticate,
   asyncHandler(async (req: Request, res: Response) => {
-    if (req.user?.role !== 'superadmin') {
+    if (req.user?.role !== 'owner') {
       throw Errors.Forbidden('Only superadmin can update users');
     }
 
@@ -314,7 +314,7 @@ router.delete(
   '/:id',
   authenticate,
   asyncHandler(async (req: Request, res: Response) => {
-    if (req.user?.role !== 'superadmin') {
+    if (req.user?.role !== 'owner') {
       throw Errors.Forbidden('Only superadmin can delete users');
     }
 

@@ -3,18 +3,20 @@ import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { config } from '../config';
 import { AuthUser, JWTPayload } from '../types';
-import { ghlClient } from './ghlClient';
-import { tokenStore } from './tokenStore';
 import { paymentService } from './paymentService';
 import { logger } from '../utils/logger';
 import { User, IUser } from '../models/User';
 import { emailService } from './emailService';
 import { Errors } from '../middleware/errorHandler'; // ← single import (duplicate removed)
+import { Clinic } from '../models/tenancy';
+import { Subscription } from '../models/finance';
 
 export class AuthService {
   generateToken(user: AuthUser): string {
     const payload: Omit<JWTPayload, 'iat' | 'exp'> = {
       userId: user.id,
+      clinicId: user.clinicId,
+      role: user.role,
       email: user.email,
       locationId: user.locationId,
       companyId: user.companyId,
@@ -47,12 +49,48 @@ export class AuthService {
     country?: string;
   }): Promise<IUser> {
     const existing = await User.findOne({ email: data.email });
-    if (existing) throw Errors.Conflict('User already exists');
+    if (existing) {
+      if (existing.status === 'pending') {
+        // Allow user to continue registration if still pending payment
+        existing.fullName = data.fullName;
+        existing.companyName = data.companyName;
+        existing.phone = data.phone;
+        existing.desiredLocationName = data.desiredLocationName;
+        existing.plan = data.plan;
+
+        if (!existing.clinicId) {
+          const clinic = await Clinic.create({
+            name: data.companyName,
+            slug: `${data.companyName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')}-${crypto.randomBytes(4).toString('hex')}`,
+            timezone: 'UTC',
+            currency: 'USD',
+            plan: data.plan,
+            subscriptionStatus: 'trialing',
+            trialEndsAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+          });
+          existing.clinicId = clinic._id;
+        }
+        await existing.save();
+        return existing;
+      }
+      throw Errors.Conflict('An account with this email already exists. Please log in instead or use another email.');
+    }
 
     const passwordSetToken = crypto.randomBytes(32).toString('hex');
     const expiry = new Date(Date.now() + 24 * 60 * 60 * 1000);
 
+    const clinic = await Clinic.create({
+      name: data.companyName,
+      slug: `${data.companyName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')}-${crypto.randomBytes(4).toString('hex')}`,
+      timezone: 'UTC',
+      currency: 'USD',
+      plan: data.plan,
+      subscriptionStatus: 'trialing',
+      trialEndsAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    });
+
     const user = await User.create({
+      clinicId: clinic._id,
       email: data.email,
       fullName: data.fullName,
       companyName: data.companyName,
@@ -66,13 +104,13 @@ export class AuthService {
       plan: data.plan,
       status: 'pending',
       isActive: false,
-      companyId: 'K9bORvG0pKtvt7QO4R9B',
       locationId: null,
-      stripeCustomerId: null,
-      stripeSubscriptionId: null,
+      stripeCustomerId: undefined,
+      stripeSubscriptionId: undefined,
       passwordSetToken,
       passwordSetTokenExpiry: expiry,
       passwordHash: null,
+      role: 'owner',
     });
 
     try {
@@ -92,23 +130,42 @@ export class AuthService {
     if (!user) throw Errors.NotFound('User not found');
     if (user.status !== 'pending') throw Errors.BadRequest('User is not pending payment');
 
+    // If Stripe API key is not yet configured or placeholder in .env, fallback gracefully
+    if (!paymentService.isConfigured()) {
+      logger.warn(`Stripe API key is not configured; using fallback payment link for pending user ${user.email}`);
+      const fallbackUrl = 'https://buy.stripe.com/eVq6oIcltavy4ic87Scs80j';
+      return {
+        url: `${fallbackUrl}?prefilled_email=${encodeURIComponent(user.email)}`,
+        sessionId: `fallback_${user._id}`,
+      };
+    }
+
     const customer = user.stripeCustomerId
       ? await paymentService.retrieveCustomer(user.stripeCustomerId)
       : await paymentService.createCustomer({
           email: user.email,
           name: user.fullName,
           phone: user.phone,
+          metadata: {
+            userId: user._id.toString(),
+            clinicId: user.clinicId ? user.clinicId.toString() : '',
+          },
         });
 
-    if (!user.stripeCustomerId && customer.id) {
+    if (customer?.id) {
       user.stripeCustomerId = customer.id;
       await user.save();
+
+      if (user.clinicId) {
+        await Clinic.findByIdAndUpdate(user.clinicId, { stripeCustomerId: customer.id });
+      }
     }
 
     const session = await paymentService.createCheckoutSession({
       customerId: customer.id,
       userId: user._id.toString(),
-      plan: user.plan,
+      clinicId: user.clinicId ? user.clinicId.toString() : undefined,
+      plan: (user.plan as any) || 'basic',
     });
 
     return { url: session.url || '', sessionId: session.id };
@@ -116,8 +173,13 @@ export class AuthService {
 
   async confirmPayment(sessionId: string): Promise<IUser> {
     const session = await paymentService.retrieveSession(sessionId);
-    if (session.payment_status !== 'paid') {
-      throw new Error('Payment is not complete');
+    const isCompleted =
+      session.status === 'complete' ||
+      session.payment_status === 'paid' ||
+      session.payment_status === 'no_payment_required';
+
+    if (!isCompleted) {
+      throw new Error('Payment or checkout setup is not complete');
     }
 
     const userId = session.metadata?.userId || session.client_reference_id;
@@ -127,53 +189,55 @@ export class AuthService {
 
     const user = await User.findById(userId);
     if (!user) throw new Error('User not found');
-    if (user.status !== 'pending') throw new Error('User is not pending payment');
 
-    if (session.customer) {
-      user.stripeCustomerId = typeof session.customer === 'string' ? session.customer : session.customer.id;
-    }
-    user.stripeSubscriptionId =
-      typeof session.subscription === 'string'
+    const customerId = session.customer
+      ? typeof session.customer === 'string'
+        ? session.customer
+        : session.customer.id
+      : user.stripeCustomerId;
+
+    const subscriptionId = session.subscription
+      ? typeof session.subscription === 'string'
         ? session.subscription
-        : session.subscription?.id || null;
+        : session.subscription?.id || null
+      : user.stripeSubscriptionId;
 
-    const location = await this.createLocationForUser(user);
-    if (location?.id) {
-      user.locationId = location.id;
-    }
+    if (customerId) user.stripeCustomerId = customerId;
+    if (subscriptionId) user.stripeSubscriptionId = subscriptionId;
 
     user.status = 'active';
     user.isActive = true;
     await user.save();
 
+    if (user.clinicId) {
+      const trialEnds = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+      await Clinic.findByIdAndUpdate(user.clinicId, {
+        stripeCustomerId: customerId,
+        stripeSubscriptionId: subscriptionId,
+        subscriptionStatus: 'trialing',
+        trialEndsAt: trialEnds,
+      });
+
+      if (customerId && subscriptionId) {
+        await Subscription.findOneAndUpdate(
+          { clinicId: user.clinicId },
+          {
+            clinicId: user.clinicId,
+            stripeCustomerId: customerId,
+            stripeSubscriptionId: subscriptionId,
+            plan: user.plan || 'basic',
+            status: 'trialing',
+            trialStartsAt: new Date(),
+            trialEndsAt: trialEnds,
+            currentPeriodStartsAt: new Date(),
+            currentPeriodEndsAt: trialEnds,
+          },
+          { upsert: true, new: true }
+        );
+      }
+    }
+
     return user;
-  }
-
-  private async createLocationForUser(user: IUser) {
-    if (config.GHL_ADMIN_API_KEY) ghlClient.setApiKey(config.GHL_ADMIN_API_KEY);
-
-    const locationPayload = {
-      name: user.desiredLocationName || user.companyName,
-      email: user.email,
-      phone: user.phone,
-      address: user.address || undefined,
-      city: user.city || undefined,
-      state: user.state || undefined,
-      postalCode: user.postalCode || undefined,
-      country: user.country || undefined,
-      timezone: 'America/New_York',
-      business: {
-        name: user.companyName,
-        address: user.address || undefined,
-        city: user.city || undefined,
-        state: user.state || undefined,
-        postalCode: user.postalCode || undefined,
-        country: user.country || undefined,
-        timezone: 'America/New_York',
-      },
-    };
-
-    return ghlClient.createLocation(locationPayload);
   }
 
   async login(email: string, password: string): Promise<{ token: string; user: IUser }> {
@@ -188,57 +252,17 @@ export class AuthService {
       throw Errors.Unauthorized('Invalid credentials');
     }
 
+    user.lastLogin = new Date();
+    await user.save();
+
     const token = this.generateToken({
       id: user._id.toString(),
+      clinicId: user.clinicId ? user.clinicId.toString() : '',
       email: user.email,
       locationId: user.locationId ?? undefined,
       companyId: user.companyId,
       permissions: [],
-    });
-
-    return { token, user };
-  }
-
-  async loginWithLocationId(locationId: string): Promise<{ token: string; user: IUser }> {
-    const normalizedLocationId = locationId.trim();
-    if (!normalizedLocationId) {
-      throw Errors.BadRequest('locationId is required');
-    }
-
-    let user = await User.findOne({ locationId: normalizedLocationId, isActive: true });
-
-    if (!user) {
-      try {
-        ghlClient.setTokenKey(normalizedLocationId);
-        const location = await ghlClient.getLocation(normalizedLocationId) as any;
-        const locationEmail = (location?.email || location?.business?.email || '').toLowerCase();
-
-        if (locationEmail) {
-          user = await User.findOne({ email: locationEmail, isActive: true });
-
-          if (user && user.locationId !== normalizedLocationId) {
-            user.locationId = normalizedLocationId;
-            await user.save();
-          }
-        }
-      } catch (error: any) {
-        logger.warn('Failed location-to-user fallback during auto-login', {
-          locationId: normalizedLocationId,
-          error: error?.message || 'Unknown error',
-        });
-      }
-    }
-
-    if (!user) {
-      throw Errors.Unauthorized('No active user found for this location');
-    }
-
-    const token = this.generateToken({
-      id: user._id.toString(),
-      email: user.email,
-      locationId: user.locationId ?? undefined,
-      companyId: user.companyId,
-      permissions: [],
+      role: user.role,
     });
 
     return { token, user };
@@ -259,10 +283,12 @@ export class AuthService {
 
     const jwtToken = this.generateToken({
       id: user._id.toString(),
+      clinicId: user.clinicId ? user.clinicId.toString() : '',
       email: user.email,
       locationId: user.locationId ?? undefined,
       companyId: user.companyId,
       permissions: [],
+      role: user.role,
     });
 
     return {
@@ -301,67 +327,8 @@ export class AuthService {
     await user.save();
   }
 
-  async handleOAuthCallback(
-    code: string,
-    _userType: 'Company' | 'Location' = 'Location'
-  ): Promise<{ token: string; user: AuthUser }> {
-    try {
-      const tokenResponse = await ghlClient.exchangeCodeForToken(code, 'Company');
-
-      logger.info('Token exchange successful:', {
-        userId: tokenResponse.userId,
-        locationId: tokenResponse.locationId,
-        companyId: tokenResponse.companyId,
-        userType: tokenResponse.userType,
-      });
-
-      await ghlClient.storeTokens(tokenResponse);
-
-      if (tokenResponse.companyId) {
-        logger.info('Company token stored, location tokens will be fetched on demand');
-      }
-
-      const user: AuthUser = {
-        id: tokenResponse.userId || tokenResponse.companyId || '',
-        email: '',
-        locationId: tokenResponse.locationId,
-        companyId: tokenResponse.companyId,
-        permissions: this.parseScopes(tokenResponse.scope || ''),
-      };
-
-      try {
-        if (tokenResponse.userId) {
-          ghlClient.setTokenKey(tokenResponse.companyId || tokenResponse.userId);
-          const userDetails = await ghlClient.getUser(tokenResponse.userId);
-          user.email = userDetails.email || '';
-          user.firstName = userDetails.firstName;
-          user.lastName = userDetails.lastName;
-        }
-      } catch (error: any) {
-        logger.warn('Could not fetch user details:', error?.message);
-      }
-
-      const jwtToken = this.generateToken(user);
-      logger.info(`User authenticated successfully: ${user.id}`);
-      return { token: jwtToken, user };
-    } catch (error: any) {
-      logger.error('OAuth callback handling failed:', error?.message || 'Unknown error');
-      throw error;
-    }
-  }
-
-  getAuthorizationUrl(): string {
-    return ghlClient.getAuthorizationUrl();
-  }
-
-  async logout(tokenKey: string): Promise<void> {
-    await tokenStore.deleteTokens(tokenKey);
-    logger.info(`User logged out: ${tokenKey}`);
-  }
-
-  private parseScopes(scope: string): string[] {
-    if (!scope) return [];
-    return scope.split(' ').map(s => s.trim()).filter(Boolean);
+  async logout(_userId: string): Promise<void> {
+    // JWTs are stateless. The client removes its token on logout.
   }
 
   hasPermission(userPermissions: string[], requiredPermission: string): boolean {
@@ -376,16 +343,6 @@ export class AuthService {
     });
   }
 
-  async ensureValidGHLToken(tokenKey: string): Promise<boolean> {
-    try {
-      ghlClient.setTokenKey(tokenKey);
-      await ghlClient.getValidAccessToken();
-      return true;
-    } catch (error: any) {
-      logger.error('Failed to ensure valid GHL token:', error?.message || 'Unknown error');
-      return false;
-    }
-  }
 }
 
 export const authService = new AuthService();

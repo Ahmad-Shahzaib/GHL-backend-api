@@ -38,7 +38,7 @@ const customFormat = printf(({ level, message, timestamp, stack, ...metadata }) 
 // Create logger instance
 export const logger = winston.createLogger({
   level: config.LOG_LEVEL,
-  defaultMeta: { service: 'ghl-api' },
+  defaultMeta: { service: 'adgenix-clinic-api' },
   transports: [
     // Console transport
     new winston.transports.Console({

@@ -1,18 +1,21 @@
 {
-  "name": "ghl",
+  "name": "adgenix-clinic-api",
   "version": "1.0.0",
-  "description": "GoHighLevel API Integration Platform",
+  "description": "Standalone multi-tenant clinic management API",
   "main": "dist/server.js",
   "scripts": {
     "build": "tsc",
     "start": "node dist/server.js",
     "dev": "ts-node-dev --respawn --transpile-only server.ts",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "npm run build && node --test --test-concurrency=1 tests/*.test.js",
+    "seed:test-tenants": "ts-node src/scripts/seedTenantIsolation.ts",
+    "billing:simulate": "ts-node src/scripts/simulateBillingWebhook.ts"
+    ,"migrate:provider-index": "ts-node src/scripts/migrateProviderIndex.ts"
   },
   "keywords": [
-    "gohighlevel",
+    "clinic",
+    "saas",
     "api",
-    "oauth",
     "crm"
   ],
   "author": "",
@@ -29,10 +32,10 @@
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^9.4.1",
     "morgan": "^1.10.0",
-    "nodemailer": "^8.0.5",
+    "nodemailer": "^10.6.0",
     "stripe": "^22.0.1",
     "winston": "^3.11.0",
-    "zod": "^3.22.4"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
@@ -43,8 +46,12 @@
     "@types/morgan": "^1.9.9",
     "@types/node": "^20.10.4",
     "@types/nodemailer": "^8.0.0",
+    "mongodb-memory-server": "^10.1.4",
     "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",
     "typescript": "^5.3.3"
+  },
+  "overrides": {
+    "qs": "6.17.1"
   }
 }

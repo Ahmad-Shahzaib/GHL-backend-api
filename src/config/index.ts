@@ -4,18 +4,8 @@ import { z } from 'zod';
 dotenv.config();
 
 const envSchema = z.object({
-  // GoHighLevel OAuth
-  GHL_CLIENT_ID:     z.string().min(1, 'GHL_CLIENT_ID is required'),
-  GHL_CLIENT_SECRET: z.string().min(1, 'GHL_CLIENT_SECRET is required'),
-  GHL_REDIRECT_URI:  z.string().url('GHL_REDIRECT_URI must be a valid URL'),
-  GHL_BASE_URL:      z.string().url().default('https://services.leadconnectorhq.com'),
-
-  // GHL Admin API Key
-  GHL_ADMIN_API_KEY: z.string().optional(),
-  GHL_DASHBOARD_SSO_KEY: z.string().optional(),
-
   // Server
-  PORT:     z.string().transform(Number).default('3000'),
+  PORT:     z.coerce.number().default(3000),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
 
   // JWT
@@ -29,8 +19,8 @@ const envSchema = z.object({
   CORS_ORIGIN: z.string().default('http://localhost:3000'),
 
   // Rate Limiting
-  RATE_LIMIT_WINDOW_MS:   z.string().transform(Number).default('900000'),
-  RATE_LIMIT_MAX_REQUESTS: z.string().transform(Number).default('100'),
+  RATE_LIMIT_WINDOW_MS:   z.coerce.number().default(900000),
+  RATE_LIMIT_MAX_REQUESTS: z.coerce.number().default(100),
 
   // MongoDB
   MONGODB_URI: z.string().min(1, 'MONGODB_URI is required'),
@@ -42,10 +32,12 @@ const envSchema = z.object({
   STRIPE_PRICE_AGENCY: z.string().optional(),
   STRIPE_SUCCESS_URL: z.string().url().optional(),
   STRIPE_CANCEL_URL:  z.string().url().optional(),
+  STRIPE_TAX_ENABLED: z.string().default('true').transform(value => value === 'true'),
+  STRIPE_DEFAULT_TAX_CODE: z.string().default('txcd_10103000'),
 
   // Email
   SMTP_HOST:  z.string().min(1),
-  SMTP_PORT:  z.string().transform(Number).default('587'),
+  SMTP_PORT:  z.coerce.number().default(587),
   SMTP_USER:  z.string().email(),
   SMTP_PASS:  z.string().min(1),
   EMAIL_FROM: z.string().min(1),
@@ -86,30 +78,3 @@ export const config = (() => {
 export const isDevelopment = config.NODE_ENV === 'development';
 export const isProduction  = config.NODE_ENV === 'production';
 
-export const GHL_OAUTH_URLS = {
-  token:     `${config.GHL_BASE_URL}/oauth/token`,
-  authorize: 'https://marketplace.leadconnectorhq.com/oauth/chooselocation',
-} as const;
-
-export const GHL_API_ENDPOINTS = {
-  contacts:            '/contacts/',
-  contactById:         (id: string) => `/contacts/${id}`,
-  contactAppointments: (id: string) => `/contacts/${id}/appointments`,
-  opportunities:       '/opportunities/search',
-  opportunityById:     (id: string) => `/opportunities/${id}`,
-  pipelines:           '/opportunities/pipelines',
-  users:               '/users/',
-  userById:            (id: string) => `/users/${id}`,
-  locations:           '/locations/',
-  locationById:        (id: string) => `/locations/${id}`,
-  calendars:           '/calendars/',
-  calendarById:        (id: string) => `/calendars/${id}`,
-  appointments:        '/calendars/events',
-  appointmentById:     (id: string) => `/calendars/events/appointments/${id}`,
-  resources:           '/calendars/resources',
-  resourceById:        (id: string) => `/calendars/resources/${id}`,
-  freeSlots:           (calendarId: string) => `/calendars/${calendarId}/free-slots`,
-  search:              '/locations/search',
-} as const;
-
-export const GHL_API_VERSION = '2021-07-28';

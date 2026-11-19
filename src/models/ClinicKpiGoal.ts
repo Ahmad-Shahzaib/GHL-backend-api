@@ -1,6 +1,8 @@
-import mongoose, { Document, Schema } from 'mongoose';
+import mongoose, { Document, Schema, Types } from 'mongoose';
+import { tenantPlugin } from '../tenancy';
 
 export interface IClinicKpiGoal extends Document {
+  clinicId:      Types.ObjectId;
   clinic_id:     string;
   preset_key:    string;
   preset_name:   string;
@@ -16,7 +18,8 @@ export interface IClinicKpiGoal extends Document {
 
 const ClinicKpiGoalSchema = new Schema<IClinicKpiGoal>(
   {
-    clinic_id:     { type: String, required: true, index: true },
+    clinicId:      { type: Schema.Types.ObjectId, ref: 'Clinic', required: true, index: true },
+    clinic_id:     { type: String, required: false },
     preset_key:    { type: String, required: true },
     preset_name:   { type: String, required: true },
     target_value:  { type: Number, required: true },
@@ -30,6 +33,7 @@ const ClinicKpiGoalSchema = new Schema<IClinicKpiGoal>(
 );
 
 // One goal record per clinic per preset
-ClinicKpiGoalSchema.index({ clinic_id: 1, preset_key: 1 }, { unique: true });
+ClinicKpiGoalSchema.index({ clinicId: 1, preset_key: 1 }, { unique: true });
 
+ClinicKpiGoalSchema.plugin(tenantPlugin);
 export const ClinicKpiGoal = mongoose.model<IClinicKpiGoal>('ClinicKpiGoal', ClinicKpiGoalSchema);

@@ -6,122 +6,10 @@ import { authRateLimiter } from '../middleware/security';
 import { ApiResponse } from '../types';
 import { logger } from '../utils/logger';
 import { User } from '../models/User';
-import { ghlClient } from '../services/ghlClient';
+import { Clinic } from '../models/tenancy';
 
 const router = Router();
 const DEFAULT_SITE_NAME = 'Genix Intelligent Dashboard';
-
-/**
- * @route   GET /api/auth/ghl
- * @desc    Get GoHighLevel OAuth authorization URL
- * @access  Public
- */
-router.get(
-  '/ghl',
-  asyncHandler(async (_req: Request, res: Response) => {
-    const authUrl = authService.getAuthorizationUrl();
-    
-    const response: ApiResponse<{ authUrl: string }> = {
-      success: true,
-      data: { authUrl },
-    };
-    
-    res.json(response);
-  })
-);
-
-/**
- * @route   GET /api/auth/callback
- * @desc    Handle OAuth callback from GoHighLevel
- * @access  Public
- */
-router.get(
-  '/callback',
-  authRateLimiter,
-  asyncHandler(async (req: Request, res: Response) => {
-    const { code, error: oauthError, error_description } = req.query;
-    
-    // Handle OAuth errors
-    if (oauthError) {
-      logger.error('OAuth error:', { error: oauthError, description: error_description });
-      throw Errors.BadRequest(
-        `OAuth error: ${oauthError}`,
-        { description: error_description }
-      );
-    }
-    
-    if (!code || typeof code !== 'string') {
-      throw Errors.BadRequest('Authorization code is required');
-    }
-    
-    // Exchange code for tokens
-const result = await authService.handleOAuthCallback(code, 'Location');
-    
-    const response: ApiResponse<{
-      token: string;
-      user: {
-        id: string;
-        email: string;
-        firstName?: string;
-        lastName?: string;
-        locationId?: string;
-        companyId?: string;
-      };
-    }> = {
-      success: true,
-      data: {
-        token: result.token,
-        user: {
-          id: result.user.id,
-          email: result.user.email,
-          firstName: result.user.firstName,
-          lastName: result.user.lastName,
-          locationId: result.user.locationId,
-          companyId: result.user.companyId,
-        },
-      },
-    };
-    
-    res.json(response);
-  })
-);
-
-/**
- * @route   GET /api/auth/ghl/auto-login
- * @desc    Auto-login from GHL subaccount button via locationId + shared key
- * @access  Public
- */
-router.get(
-  '/ghl/auto-login',
-  asyncHandler(async (req: Request, res: Response) => {
-    const locationId = String(req.query.locationId || req.query.location_id || req.query.subaccountId || '').trim();
-
-    if (!locationId) {
-      throw Errors.BadRequest('locationId is required');
-    }
-
-    const { token, user } = await authService.loginWithLocationId(locationId);
-
-    const response: ApiResponse<{ token: string; user: { id: string; email: string; locationId?: string; plan: string; role: string; companyName?: string; desiredLocationName?: string; fullName?: string } }> = {
-      success: true,
-      data: {
-        token,
-        user: {
-          id: user._id.toString(),
-          email: user.email,
-          locationId: user.locationId ?? undefined,
-          plan: user.plan,
-          role: user.role || 'user',
-          companyName: user.companyName || '',
-          desiredLocationName: user.desiredLocationName || DEFAULT_SITE_NAME,
-          fullName: user.fullName || '',
-        },
-      },
-    };
-
-    res.json(response);
-  })
-);
 
 /**
  * @route   POST /api/auth/register
@@ -373,6 +261,10 @@ router.get(
       ? await User.findById(req.user.id).lean()
       : null;
 
+    const clinic = req.user?.clinicId
+      ? await Clinic.findById(req.user.clinicId).lean()
+      : null;
+
     const response: ApiResponse<{
       id: string;
       email: string;
@@ -382,6 +274,8 @@ router.get(
       companyName?: string;
       desiredLocationName?: string;
       fullName?: string;
+      onboardingCompleted?: boolean;
+      onboardingStep?: number;
     }> = {
       success: true,
       data: {
@@ -393,6 +287,8 @@ router.get(
         companyName: currentUser?.companyName || '',
         desiredLocationName: currentUser?.desiredLocationName || DEFAULT_SITE_NAME,
         fullName: currentUser?.fullName || '',
+        onboardingCompleted: clinic?.onboardingCompleted ?? false,
+        onboardingStep: clinic?.onboardingStep ?? 0,
       },
     };
     
@@ -401,38 +297,8 @@ router.get(
 );
 
 /**
- * @route   POST /api/auth/refresh
- * @desc    Refresh GHL access token
- * @access  Private
- */
-router.post(
-  '/refresh',
-  authenticate,
-  asyncHandler(async (req: Request, res: Response) => {
-    const tokenKey = req.user?.locationId || req.user?.id;
-    
-    if (!tokenKey) {
-      throw Errors.BadRequest('Unable to refresh token');
-    }
-    
-    const refreshed = await authService.ensureValidGHLToken(tokenKey);
-    
-    if (!refreshed) {
-      throw Errors.Unauthorized('Failed to refresh token. Please reconnect your account.');
-    }
-    
-    const response: ApiResponse<{ refreshed: boolean }> = {
-      success: true,
-      data: { refreshed: true },
-    };
-    
-    res.json(response);
-  })
-);
-
-/**
  * @route   POST /api/auth/pre-register
- * @desc    Save email before Stripe/GHL SaaS payment redirect
+ * @desc    Save email before Stripe checkout redirect
  * @access  Public
  */
 router.post(
@@ -456,50 +322,18 @@ router.post(
       return;
     }
 
-    const crypto = require('crypto');
-    const passwordSetToken = crypto.randomBytes(32).toString('hex');
-
-    await User.create({
-      email:                  email.toLowerCase(),
-      fullName:               fullName               || '',
-      companyName:            companyName            || '',
-      phone:                  phone                  || '',
-      desiredLocationName:    desiredLocationName    || companyName || DEFAULT_SITE_NAME,
-      plan:                   'basic',
-      status:                 'pending',
-      isActive:               false,
-      companyId:              'K9bORvG0pKtvt7QO4R9B',
-      locationId:             null,
-      passwordSetToken,
-      passwordSetTokenExpiry: new Date(Date.now() + 48 * 60 * 60 * 1000),
-      passwordHash:           null,
+    await authService.createPendingUser({
+      email: email.toLowerCase(),
+      fullName: fullName || email.split('@')[0],
+      companyName: companyName || desiredLocationName || DEFAULT_SITE_NAME,
+      phone: phone || '',
+      desiredLocationName: desiredLocationName || companyName || DEFAULT_SITE_NAME,
+      plan: 'basic',
     });
 
     logger.info(`Pre-registered email: ${email}`);
     const response: ApiResponse<{ saved: boolean }> = { success: true, data: { saved: true } };
     res.json(response);
-  })
-);
-
-/**
- * @route   POST /api/auth/generate-location-token
- * @desc    Generate and store a location token for a sub-account using company token
- * @access  Private
- */
-router.post(
-  '/generate-location-token',
-  asyncHandler(async (req: Request, res: Response) => {
-    const { locationId, companyId } = req.body;
-    if (!locationId) throw Errors.BadRequest('locationId is required');
-
-    const cId = companyId || 'K9bORvG0pKtvt7QO4R9B';
-    try {
-      const token = await ghlClient.getLocationToken(cId, locationId);
-      res.json({ success: true, data: { locationId, token: token?.substring(0, 20) + '...' } });
-    } catch (err: any) {
-      logger.error('Failed to generate location token:', err);
-      res.status(500).json({ success: false, error: err?.message || 'Failed to generate location token' });
-    }
   })
 );
 

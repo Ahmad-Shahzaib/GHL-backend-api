@@ -96,8 +96,15 @@ export const errorHandler = (
   else if ((err as any).code === 11000 || (err as any).code === '11000') {
     statusCode = 409;
     errorCode = 'CONFLICT';
-    message = 'Resource conflict';
-    details = (err as any).keyValue || undefined;
+    const keyValue = (err as any).keyValue;
+    if (keyValue && typeof keyValue === 'object') {
+      const field = Object.keys(keyValue)[0];
+      const val = keyValue[field];
+      message = `A record with this ${field} ("${val}") already exists.`;
+    } else {
+      message = 'A record with these details already exists (duplicate key).';
+    }
+    details = keyValue || undefined;
   }
   // Handle Axios errors (from GHL API)
   else if (err.name === 'AxiosError' || (err as any).isAxiosError) {

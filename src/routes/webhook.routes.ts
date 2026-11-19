@@ -297,6 +297,7 @@ async function createOrActivateUser(data: {
   phone:      string;
 }): Promise<void> {
   const { User } = require('../models/User');
+  const { Clinic } = require('../models/tenancy');
   const crypto   = require('crypto');
 
   const { email, name, locationId, companyId, phone } = data;
@@ -320,7 +321,14 @@ async function createOrActivateUser(data: {
     logger.info(`Existing user activated: ${email} → locationId: ${locationId}`);
   } else {
     // Create new user
+    const clinic = await Clinic.create({
+      name,
+      slug: `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')}-${crypto.randomBytes(4).toString('hex')}`,
+      timezone: 'UTC', currency: 'USD', plan: 'basic', subscriptionStatus: 'trialing',
+      trialEndsAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    });
     await User.create({
+      clinicId:               clinic._id,
       email:                  email.toLowerCase(),
       fullName:               name,
       companyName:            name,
@@ -334,6 +342,7 @@ async function createOrActivateUser(data: {
       passwordSetToken:       token,
       passwordSetTokenExpiry: expiry,
       passwordHash:           null,
+      role:                   'owner',
     });
     logger.info(`New user created: ${email} → locationId: ${locationId}`);
   }

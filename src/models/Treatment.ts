@@ -1,6 +1,11 @@
-import mongoose, { Document, Schema } from 'mongoose';
+import mongoose, { Document, Schema, Types } from 'mongoose';
+import { tenantPlugin } from '../tenancy';
 
 export interface ITreatment extends Document {
+  clinicId: Types.ObjectId;
+  externalId?: string;
+  priceCents?: number;
+  durationMinutes?: number;
   locationId:             string;
   name:                   string;
   category:               string;
@@ -20,6 +25,10 @@ export interface ITreatment extends Document {
 }
 
 const TreatmentSchema = new Schema<ITreatment>({
+  clinicId:              { type: Schema.Types.ObjectId, ref: 'Clinic', required: true, index: true },
+  externalId:            { type: String, trim: true },
+  priceCents:            { type: Number, min: 0, validate: Number.isInteger },
+  durationMinutes:       { type: Number, min: 1, validate: Number.isInteger },
   locationId:             { type: String, required: true, index: true },
   name:                   { type: String, required: true },
   category:               { type: String, required: true, default: 'mid_ticket' },
@@ -36,4 +45,12 @@ const TreatmentSchema = new Schema<ITreatment>({
   isActive:               { type: Boolean, default: true },
 }, { timestamps: true });
 
+TreatmentSchema.plugin(tenantPlugin);
+TreatmentSchema.index(
+  { clinicId: 1, externalId: 1 },
+  { unique: true, partialFilterExpression: { externalId: { $type: 'string' } } }
+);
+TreatmentSchema.index({ clinicId: 1, isActive: 1, name: 1 });
+TreatmentSchema.index({ clinicId: 1, rph_tier: 1 });
+TreatmentSchema.index({ clinicId: 1, category: 1 });
 export const Treatment = mongoose.model<ITreatment>('Treatment', TreatmentSchema);
