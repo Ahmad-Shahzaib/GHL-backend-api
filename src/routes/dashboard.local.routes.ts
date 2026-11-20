@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { Types } from 'mongoose';
 import { authenticate } from '../middleware/auth';
 import { asyncHandler, Errors } from '../middleware/errorHandler';
-import { Payment } from '../models';
+import { Payment, Patient } from '../models';
 import { getDashboardStats, getKpiData } from '../services/analyticsService';
 import { getDateRange } from '../utils/dateRange';
 
