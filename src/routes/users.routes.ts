@@ -21,11 +21,13 @@ router.get(
   authenticate,
   asyncHandler(async (req: Request, res: Response) => {
     // Check if user is superadmin
-    if (req.user?.role !== 'owner') {
+    if (req.user?.role !== 'superadmin') {
       throw Errors.Forbidden('Only superadmin can access this endpoint');
     }
 
-    const users = await User.find().lean();
+    const users = await User.find()
+      .select('email fullName companyName phone desiredLocationName address city state postalCode country locationId companyId plan status role isActive lastLogin createdAt')
+      .lean();
 
     const response: ApiResponse<any[]> = {
       success: true,
