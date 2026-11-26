@@ -24,12 +24,14 @@ export async function getDashboardStats(clinicId: string, range: DateRange) {
   const id = clinic(clinicId);
   const days = Math.max(1, Math.round((range.end.getTime() - range.start.getTime()) / 86400000));
 
+  const patientFilter = { clinicId: id, deletedAt: null, createdAt: { $gte: range.start, $lte: range.end } };
+
   const [patientTotal, opportunityTotals, appointmentTotal, paymentRows, recentContacts, recentOpportunities, pipelineRows, pipelines] = await Promise.all([
-    Patient.countDocuments({ clinicId: id, createdAt: { $gte: range.start, $lte: range.end } }),
+    Patient.countDocuments(patientFilter),
     Opportunity.aggregate([{ $match: { clinicId: id, openedAt: { $gte: range.start, $lte: range.end } } }, { $group: { _id: null, total: { $sum: 1 }, valueCents: { $sum: '$estimatedValueCents' } } }]),
-    Appointment.countDocuments({ clinicId: id, startsAt: { $gte: range.start, $lte: range.end } }),
+    Appointment.countDocuments({ clinicId: id, deletedAt: null, startsAt: { $gte: range.start, $lte: range.end } }),
     Payment.aggregate([{ $match: { clinicId: id, paidAt: { $gte: range.start, $lte: range.end }, status: 'succeeded' } }, { $group: { _id: null, totalCents: { $sum: '$amountCents' } } }]),
-    Patient.aggregate([{ $match: { clinicId: id, createdAt: { $gte: range.start, $lte: range.end } } }, { $sort: { createdAt: -1 } }, { $limit: 50 }, { $project: { id: '$_id', _id: 0, firstName: 1, lastName: 1, email: 1, phone: 1, dateAdded: '$createdAt' } }]),
+    Patient.aggregate([{ $match: patientFilter }, { $sort: { createdAt: -1 } }, { $limit: 50 }, { $project: { id: '$_id', _id: 0, firstName: 1, lastName: 1, email: 1, phone: 1, dateAdded: '$createdAt' } }]),
     Opportunity.aggregate([{ $match: { clinicId: id, openedAt: { $gte: range.start, $lte: range.end } } }, { $sort: { openedAt: -1 } }, { $limit: 50 }, { $project: { id: '$_id', _id: 0, name: '$title', monetaryValue: { $divide: ['$estimatedValueCents', 100] }, status: 1, dateAdded: '$openedAt' } }]),
     Opportunity.aggregate([{ $match: { clinicId: id, openedAt: { $gte: range.start, $lte: range.end } } }, { $group: { _id: { pipelineId: '$pipelineId', stageId: '$stageId' }, count: { $sum: 1 }, valueCents: { $sum: '$estimatedValueCents' } } }]),
     Pipeline.find({ clinicId: id }).lean(),
@@ -37,24 +39,11 @@ export async function getDashboardStats(clinicId: string, range: DateRange) {
 
   const totalRevenue = (paymentRows[0]?.totalCents || 0) / 100;
   const oppValue = (opportunityTotals[0]?.valueCents || 0) / 100;
-  const totalPipelineValue = oppValue > 0 ? oppValue : totalRevenue;
+  const totalPipelineValue = oppValue;
   const totalOpportunities = opportunityTotals[0]?.total || 0;
   const avgDailyRevenue = Math.round(totalRevenue / days);
-  const avgOpportunityValue = totalOpportunities > 0 ? Math.round(totalPipelineValue / totalOpportunities) : (totalPipelineValue > 0 ? Math.round(totalPipelineValue) : 0);
+  const avgOpportunityValue = totalOpportunities > 0 ? Math.round(totalPipelineValue / totalOpportunities) : 0;
   const contactConversion = patientTotal > 0 ? Math.min(100, Math.round((totalOpportunities / patientTotal) * 100)) : 0;
-
-  let finalContacts = recentContacts;
-  if (!finalContacts || finalContacts.length === 0) {
-    const appts = await Appointment.find({ clinicId: id }).sort({ startsAt: -1 }).limit(10).lean();
-    finalContacts = appts.map((a: any) => ({
-      id: a._id.toString(),
-      firstName: a.patient_name || 'Patient',
-      lastName: '',
-      email: a.contact_email || '',
-      phone: a.contact_phone || '+1 (555) 000-0000',
-      dateAdded: a.startsAt || a.createdAt,
-    }));
-  }
 
   const pipelineSummary = pipelines.map(pipeline => {
     const rows = pipelineRows.filter(row => String(row._id.pipelineId) === String(pipeline._id));
@@ -62,30 +51,22 @@ export async function getDashboardStats(clinicId: string, range: DateRange) {
       pipelineId: pipeline._id.toString(),
       pipelineName: pipeline.name,
       stageCounts: Object.fromEntries((pipeline.stages || []).map(stage => [stage.name, rows.find(row => String(row._id.stageId) === String(stage._id))?.count || 0])),
+      totalItems: rows.reduce((sum, row) => sum + row.count, 0),
       totalValue: rows.reduce((sum, row) => sum + row.valueCents, 0) / 100,
     };
   });
 
-  if (pipelineSummary.length === 0 && (totalOpportunities > 0 || totalRevenue > 0 || appointmentTotal > 0)) {
-    pipelineSummary.push({
-      pipelineId: 'default-pipeline',
-      pipelineName: 'Aesthetic Revenue Pipeline System',
-      stageCounts: { 'Active': appointmentTotal || totalOpportunities || 1 },
-      totalValue: totalPipelineValue || totalRevenue || 0,
-    });
-  }
-
   return {
-    totalContacts: patientTotal || (finalContacts.length > 0 ? finalContacts.length : appointmentTotal),
-    totalOpportunities: totalOpportunities || appointmentTotal,
+    totalContacts: patientTotal,
+    totalOpportunities,
     totalOpportunityValue: oppValue,
     totalAppointments: appointmentTotal,
     totalRevenue,
-    avgDailyRevenue: avgDailyRevenue || Math.round(totalRevenue / Math.max(1, days)),
+    avgDailyRevenue,
     totalPipelineValue,
     avgOpportunityValue,
-    contactConversion: contactConversion || (appointmentTotal > 0 ? 100 : 0),
-    recentContacts: finalContacts,
+    contactConversion,
+    recentContacts,
     recentOpportunities,
     pipelineSummary,
   };

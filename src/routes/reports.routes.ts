@@ -1,97 +1,46 @@
-import { Router, Request, Response } from 'express';
-import { ghlClient } from '../services/ghlClient';
-import { authenticate } from '../middleware/auth';
-import { asyncHandler } from '../middleware/errorHandler';
-import { ApiResponse, ReportsData } from '../types';
-import { logger } from '../utils/logger';
-import { setupLocationToken } from '../utils/setupLocationToken';
+import { Router, Request } from 'express';
+import { asyncHandler, Errors } from '../middleware/errorHandler';
+import { getReportsData } from '../services/reportsService';
+import { getDateRange } from '../utils/dateRange';
 
 const router = Router();
 
-router.get(
-  '/optimization',
-  authenticate,
-  asyncHandler(async (req: Request, res: Response) => {
-    const locationId = await setupLocationToken(req);
-    const startDate  = req.query.startDate as string | undefined;
-    const endDate    = req.query.endDate   as string | undefined;
+function loadReport(req: Request) {
+  if (!req.user?.clinicId) throw Errors.Unauthorized('Clinic context is required');
+  const days = Number(req.query.days ?? 30);
+  if (!Number.isInteger(days) || days < 1 || days > 3650) throw Errors.BadRequest('days must be an integer between 1 and 3650');
+  return getReportsData(req.user.clinicId, getDateRange(req, days));
+}
 
-    logger.info('Fetching optimization report data', { locationId, startDate, endDate });
+router.get('/optimization', asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await loadReport(req) });
+}));
 
-    try {
-      const reportsData = await ghlClient.getReportsData({ locationId, startDate, endDate });
-      const response: ApiResponse<ReportsData> = { success: true, data: reportsData };
-      res.json(response);
-    } catch (error: any) {
-      logger.error('Failed to fetch optimization report:', error?.message);
-      res.status(500).json({ success: false, error: { message: error?.message || 'Failed to fetch optimization report', code: 'REPORT_FETCH_ERROR' } });
-    }
-  })
-);
+router.get('/summary', asyncHandler(async (req, res) => {
+  const report = await loadReport(req);
+  const healthStatus = report.successMetrics.filter(metric => metric.status === 'on_track').length >= 3
+    ? 'excellent'
+    : report.successMetrics.filter(metric => metric.status === 'critical').length >= 2 ? 'critical' : 'needs_attention';
+  res.json({ success: true, data: {
+    currentAnnual: report.currentAnnual,
+    totalRevenue: report.totalRevenue,
+    totalOpportunityValue: report.totalOpportunityValue,
+    totalAppointments: report.totalAppointments,
+    avgUtilization: report.avgUtilization,
+    primeHourUtilization: report.primeHourUtilization,
+    totalUpside: report.projections.totalUpside,
+    healthStatus,
+  } });
+}));
 
-router.get(
-  '/summary',
-  authenticate,
-  asyncHandler(async (req: Request, res: Response) => {
-    const locationId = await setupLocationToken(req);
+router.get('/projections', asyncHandler(async (req, res) => {
+  const { currentAnnual, projections, dateRange, uniqueDays } = await loadReport(req);
+  res.json({ success: true, data: { currentAnnual, projections, dateRange, uniqueDays } });
+}));
 
-    try {
-      const reportsData = await ghlClient.getReportsData({ locationId });
-      const summary = {
-        currentAnnual:        reportsData.currentAnnual,
-        totalRevenue:         reportsData.totalRevenue,
-        totalAppointments:    reportsData.totalAppointments,
-        avgUtilization:       reportsData.avgUtilization,
-        primeHourUtilization: reportsData.primeHourUtilization,
-        totalUpside:          reportsData.projections.totalUpside,
-        healthStatus: reportsData.successMetrics.filter(m => m.status === 'on_track').length >= 3
-          ? 'excellent'
-          : reportsData.successMetrics.filter(m => m.status === 'critical').length >= 2
-            ? 'critical'
-            : 'needs_attention',
-      };
-      const response: ApiResponse<typeof summary> = { success: true, data: summary };
-      res.json(response);
-    } catch (error: any) {
-      logger.error('Failed to fetch report summary:', error?.message);
-      res.status(500).json({ success: false, error: { message: error?.message || 'Failed to fetch report summary', code: 'REPORT_SUMMARY_ERROR' } });
-    }
-  })
-);
-
-router.get(
-  '/projections',
-  authenticate,
-  asyncHandler(async (req: Request, res: Response) => {
-    const locationId = await setupLocationToken(req);
-
-    try {
-      const reportsData  = await ghlClient.getReportsData({ locationId });
-      const projections  = { currentAnnual: reportsData.currentAnnual, projections: reportsData.projections, dateRange: reportsData.dateRange, uniqueDays: reportsData.uniqueDays };
-      const response: ApiResponse<typeof projections> = { success: true, data: projections };
-      res.json(response);
-    } catch (error: any) {
-      logger.error('Failed to fetch projections:', error?.message);
-      res.status(500).json({ success: false, error: { message: error?.message || 'Failed to fetch projections', code: 'PROJECTIONS_ERROR' } });
-    }
-  })
-);
-
-router.get(
-  '/success-metrics',
-  authenticate,
-  asyncHandler(async (req: Request, res: Response) => {
-    const locationId = await setupLocationToken(req);
-
-    try {
-      const reportsData = await ghlClient.getReportsData({ locationId });
-      const response: ApiResponse<typeof reportsData.successMetrics> = { success: true, data: reportsData.successMetrics };
-      res.json(response);
-    } catch (error: any) {
-      logger.error('Failed to fetch success metrics:', error?.message);
-      res.status(500).json({ success: false, error: { message: error?.message || 'Failed to fetch success metrics', code: 'SUCCESS_METRICS_ERROR' } });
-    }
-  })
-);
+router.get('/success-metrics', asyncHandler(async (req, res) => {
+  const { successMetrics } = await loadReport(req);
+  res.json({ success: true, data: successMetrics });
+}));
 
 export default router;
