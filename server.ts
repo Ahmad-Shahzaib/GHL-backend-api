@@ -91,7 +91,10 @@ const port = config.PORT;
 
 const startServer = async (): Promise<void> => {
   await connectDB();
-  await ensureDemoUser();
+  // The demo login has a public password: never create it in production unless explicitly enabled.
+  if (config.NODE_ENV !== 'production' || process.env.SEED_DEMO_USER === 'true') {
+    await ensureDemoUser();
+  }
 
   app.listen(port, () => {
     logger.info(`Server is running on port ${port}`);
