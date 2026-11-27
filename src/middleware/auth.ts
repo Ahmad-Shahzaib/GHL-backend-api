@@ -5,6 +5,9 @@ import { AuthUser } from '../types';
 import { config } from '../config';
 import { User } from '../models/User';
 import { tenantContext } from '../tenancy';
+import { Clinic } from '../models/tenancy/Clinic';
+import { ensureDefaultLocation, locationBelongsToClinic } from '../services/locationService';
+import { resolvePermissions, hasPermission, hasView } from '../utils/permissions';
 
 declare global {
   namespace Express {
@@ -14,7 +17,11 @@ declare global {
   }
 }
 
-export const authenticate = async (
+export const authenticate = (req: Request, res: Response, next: NextFunction): Promise<void> =>
+  // Identity lookups must not inherit a tenant scope from an earlier authenticate in the same request.
+  tenantContext.bypass(() => authenticateInner(req, res, next));
+
+const authenticateInner = async (
   req: Request,
   _res: Response,
   next: NextFunction
@@ -31,29 +38,54 @@ export const authenticate = async (
     const payload = jwt.verify(token, config.JWT_SECRET) as {
       userId: string;
       clinicId?: string;
-      role: 'owner' | 'staff' | 'superadmin';
+      role: string;
       email?: string;
       locationId?: string;
       companyId?: string;
     };
 
     const dbUser = await User.findById(payload.userId);
-    if (!dbUser || !dbUser.isActive || (!dbUser.clinicId && dbUser.role !== 'superadmin')) {
-      throw Errors.Unauthorized('User not found or inactive');
+    if (!dbUser || !dbUser.isActive) throw Errors.Unauthorized('User not found or inactive');
+    if (!dbUser.clinicId && dbUser.role !== 'superadmin' && dbUser.role !== 'agency_admin') throw Errors.Unauthorized('User not found or inactive');
+
+    // Agency admins act inside one of their agency's clinics, chosen with X-Clinic-Id.
+    let clinicId = dbUser.clinicId ? dbUser.clinicId.toString() : '';
+    if (dbUser.role === 'agency_admin') {
+      if (!dbUser.agencyId) throw Errors.Unauthorized('Agency admin has no agency');
+      const requested = String(req.headers['x-clinic-id'] || '');
+      const clinics = await Clinic.find({ agencyId: dbUser.agencyId, deletedAt: null }).select('_id').sort({ createdAt: 1 }).lean();
+      const ids = clinics.map(c => String(c._id));
+      if (requested && !ids.includes(requested)) throw Errors.Forbidden('Clinic is not part of your agency');
+      clinicId = requested || (clinicId && ids.includes(clinicId) ? clinicId : ids[0] || '');
+      // An agency with no clinics yet may still use /agencies/* to create its first one.
+    }
+
+    // Optional location scope; absent or "all" means every location of the clinic.
+    let activeLocationId: string | undefined;
+    let defaultLocationId: string | undefined;
+    if (clinicId) {
+      defaultLocationId = await ensureDefaultLocation(clinicId);
+      const requestedLocation = String(req.headers['x-location-id'] || '');
+      if (requestedLocation && requestedLocation !== 'all') {
+        if (!(await locationBelongsToClinic(clinicId, requestedLocation))) throw Errors.Forbidden('Location not found in this clinic');
+        activeLocationId = requestedLocation;
+      }
     }
 
     req.user = {
       id: dbUser._id.toString(),
-      clinicId: dbUser.clinicId ? dbUser.clinicId.toString() : '',
+      clinicId,
+      agencyId: dbUser.agencyId ? dbUser.agencyId.toString() : undefined,
+      activeLocationId,
       email: dbUser.email,
       locationId: dbUser.locationId ?? undefined,
       companyId: dbUser.companyId,
-      permissions: ['*'],
+      permissions: resolvePermissions(dbUser.role, dbUser.permissions),
       role: dbUser.role,
     };
 
-    if (dbUser.clinicId) {
-      tenantContext.run({ clinicId: dbUser.clinicId.toString(), userId: dbUser._id.toString(), role: dbUser.role }, next);
+    if (clinicId) {
+      tenantContext.run({ clinicId, userId: dbUser._id.toString(), role: dbUser.role, locationId: activeLocationId, defaultLocationId }, next);
     } else {
       next();
     }
@@ -72,10 +104,24 @@ export const optionalAuth = (
   next: NextFunction
 ): void => next();
 
+/**
+ * Require access to `perm`. Safe requests (GET/HEAD) need view access to `perm` or to one of `readAlso`
+ * (e.g. scheduling may read treatments). Anything that changes data needs full access to `perm`
+ * (or the exact action permission such as "payments.delete"); view-only grants never pass.
+ */
 export const requirePermission =
-  (..._perms: string[]) =>
-  (_req: Request, _res: Response, next: NextFunction): void =>
-    next();
+  (perm: string, readAlso: string[] = []) =>
+  (req: Request, _res: Response, next: NextFunction): void => {
+    const granted = req.user?.permissions;
+    const safe = req.method === 'GET' || req.method === 'HEAD';
+    if (safe) {
+      if (hasView(granted, perm) || readAlso.some(p => hasView(granted, p))) return next();
+    } else if (hasPermission(granted, perm)) {
+      return next();
+    }
+    const viewOnly = !safe && hasView(granted, perm);
+    next(Errors.Forbidden(viewOnly ? `You have view-only access to ${perm}` : `You don't have permission to access ${perm}`));
+  };
 
 export const requireSuperAdmin = (
   req: Request,
@@ -89,7 +135,7 @@ export const requireSuperAdmin = (
 };
 
 export const requireRole =
-  (...roles: Array<'owner' | 'staff' | 'superadmin'>) =>
+  (...roles: string[]) =>
   (req: Request, _res: Response, next: NextFunction): void => {
     if (!req.user || !roles.includes(req.user.role)) return next(Errors.Forbidden('Insufficient role'));
     next();

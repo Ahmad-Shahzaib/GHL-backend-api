@@ -149,7 +149,7 @@ router.post('/trigger-analysis', asyncHandler(async (req: Request, res: Response
       $match: {
         clinicId,
         startsAt: { $gte: range.start, $lte: range.end },
-        status: { $nin: ['cancelled', 'no_show'] },
+        status: { $nin: ['cancelled', 'no_show', 'rescheduled'] },
       },
     },
     {

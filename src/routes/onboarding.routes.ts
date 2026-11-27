@@ -2,6 +2,8 @@ import { Router, Request, Response } from 'express';
 import { asyncHandler, Errors } from '../middleware/errorHandler';
 import { authenticate } from '../middleware/auth';
 import { Clinic } from '../models/tenancy';
+import { applyOnboardingSetup, validateOnboardingData } from '../services/onboardingService';
+import { auditLog } from '../services/auditService';
 
 const router = Router();
 
@@ -43,6 +45,7 @@ router.post('/progress', asyncHandler(async (req: Request, res: Response) => {
 
   const { step, data } = req.body;
   if (typeof step !== 'number') throw Errors.BadRequest('step (number) is required');
+  if (data && typeof data === 'object') validateOnboardingData(data);
 
   const clinic = await Clinic.findById(clinicId);
   if (!clinic) throw Errors.NotFound('Clinic not found');
@@ -73,11 +76,17 @@ router.post('/complete', asyncHandler(async (req: Request, res: Response) => {
   const clinic = await Clinic.findById(clinicId);
   if (!clinic) throw Errors.NotFound('Clinic not found');
 
-  clinic.onboardingCompleted = true;
-  clinic.onboardingStep = 4;
-  await clinic.save();
+  // Turn the wizard answers (providers, treatments, equipment, hours, goals) into real records.
+  const data = (clinic.onboardingData || {}) as Record<string, any>;
+  validateOnboardingData(data);
+  const created = await applyOnboardingSetup(clinicId, data, { timezone: clinic.timezone, currency: clinic.currency });
 
-  res.json({ success: true, data: { completed: true } });
+  clinic.onboardingCompleted = true;
+  clinic.onboardingStep = Math.max(clinic.onboardingStep || 0, 7);
+  await clinic.save();
+  await auditLog(req, 'onboarding.complete', 'Clinic', clinic._id, null, created);
+
+  res.json({ success: true, data: { completed: true, created } });
 }));
 
 export default router;

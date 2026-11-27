@@ -63,6 +63,8 @@ export const corsMiddleware = cors({
     'Content-Type',
     'Authorization',
     'X-Requested-With',
+    'X-Location-Id',
+    'X-Clinic-Id',
     'Accept',
     'Origin',
   ],
@@ -73,9 +75,10 @@ export const corsMiddleware = cors({
 /**
  * Rate limiting configuration
  */
+// Per IP. A dashboard page makes ~10 API calls, so this must be generous; tune with RATE_LIMIT_MAX_REQUESTS / RATE_LIMIT_WINDOW_MS.
 export const rateLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 300,
+  windowMs: config.RATE_LIMIT_WINDOW_MS,
+  limit: config.RATE_LIMIT_MAX_REQUESTS,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
   message: { success: false, error: { code: 'RATE_LIMITED', message: 'Too many requests. Please try again later.' } },

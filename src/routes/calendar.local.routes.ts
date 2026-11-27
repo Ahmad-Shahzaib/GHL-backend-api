@@ -1,3 +1,5 @@
+import { toCents, readMoneyInput } from '../utils/money';
+import { getConsultConversion } from '../services/conversionService';
 import { Router, Request, Response } from 'express';
 import { Types } from 'mongoose';
 import { authenticate } from '../middleware/auth';
@@ -32,6 +34,15 @@ function normalizeRoomDoc(room: any) {
 }
 
 // ── Appointments ─────────────────────────────────────────────────────────────
+
+const APPOINTMENT_STATUSES = ['booked', 'confirmed', 'showed', 'completed', 'cancelled', 'no_show', 'rescheduled'];
+const APPOINTMENT_TYPES = ['consult', 'treatment'];
+
+/** Consult → treatment conversion for a date range. */
+router.get('/conversion', asyncHandler(async (req: Request, res: Response) => {
+  const range = getDateRange(req, 90);
+  res.json({ success: true, data: await getConsultConversion(req.user!.clinicId, range), dateRange: { startDate: range.start.toISOString(), endDate: range.end.toISOString() } });
+}));
 
 router.get(
   '/appointments',
@@ -126,6 +137,9 @@ router.post(
   asyncHandler(async (req: Request, res: Response) => {
     const clinicId = req.user!.clinicId;
     let { providerId, patientId, treatmentId, roomId, startsAt, endsAt, priceCents, revenue, notes, status } = req.body;
+    const type = req.body.type === undefined ? 'treatment' : String(req.body.type);
+    if (!APPOINTMENT_TYPES.includes(type)) throw Errors.BadRequest('type must be consult or treatment');
+    if (status !== undefined && (!APPOINTMENT_STATUSES.includes(status) || status === 'rescheduled')) throw Errors.BadRequest('Invalid appointment status');
 
     // Resolve or fallback providerId
     if (!providerId || !Types.ObjectId.isValid(providerId)) {
@@ -183,7 +197,8 @@ router.post(
       throw Errors.BadRequest('A valid appointment date range is required');
     }
 
-    const calculatedPriceCents = priceCents ? Number(priceCents) : revenue ? Math.round(Number(revenue) * 100) : 15000;
+    const calculatedPriceCents = priceCents ? Number(priceCents) : revenue ? toCents(revenue) : 15000;
+    if (!Number.isSafeInteger(calculatedPriceCents) || calculatedPriceCents < 0) throw Errors.BadRequest('Price must be zero or more');
 
     const row = await Appointment.create({
       clinicId,
@@ -196,6 +211,7 @@ router.post(
       priceCents: calculatedPriceCents,
       notes: notes || null,
       status: status || 'booked',
+      type: type as 'consult' | 'treatment',
     });
 
     const populated = await Appointment.findById(row._id)
@@ -209,6 +225,55 @@ router.post(
     res.status(201).json({ success: true, data });
   })
 );
+
+/** Edit status, type, notes, provider, room or price. Time changes go through /reschedule so history is kept. */
+router.put('/appointments/:id', asyncHandler(async (req: Request, res: Response) => {
+  const update: Record<string, unknown> = {};
+  if (req.body.status !== undefined) {
+    if (!APPOINTMENT_STATUSES.includes(req.body.status) || req.body.status === 'rescheduled') throw Errors.BadRequest('Invalid appointment status (use /reschedule to move an appointment)');
+    update.status = req.body.status;
+  }
+  if (req.body.type !== undefined) {
+    if (!APPOINTMENT_TYPES.includes(req.body.type)) throw Errors.BadRequest('type must be consult or treatment');
+    update.type = req.body.type;
+  }
+  if (req.body.notes !== undefined) update.notes = req.body.notes || null;
+  if (req.body.cancellationReason !== undefined) update.cancellationReason = req.body.cancellationReason || null;
+  for (const key of ['providerId', 'roomId', 'treatmentId'] as const) {
+    if (req.body[key] === undefined) continue;
+    if (req.body[key] !== null && !Types.ObjectId.isValid(req.body[key])) throw Errors.BadRequest(`Invalid ${key}`);
+    if (key !== 'roomId' && req.body[key] === null) throw Errors.BadRequest(`${key} cannot be empty`);
+    update[key] = req.body[key];
+  }
+  const price = readMoneyInput(req.body, { cents: 'priceCents', dollars: 'price' }, 'price');
+  if (price !== undefined) { if (price < 0) throw Errors.BadRequest('Price must be zero or more'); update.priceCents = price; }
+  if (!Object.keys(update).length) throw Errors.BadRequest('Nothing to update');
+  const row = await Appointment.findOneAndUpdate({ _id: req.params.id, deletedAt: null }, { $set: update }, { new: true, runValidators: true }).lean();
+  if (!row) throw Errors.NotFound('Appointment not found');
+  res.json({ success: true, data: { ...row, id: String(row._id) } });
+}));
+
+/** Move an appointment: the original is kept as "rescheduled" (so no-show and conversion stats stay honest) and a new one is booked. */
+router.post('/appointments/:id/reschedule', asyncHandler(async (req: Request, res: Response) => {
+  const original = await Appointment.findOne({ _id: req.params.id, deletedAt: null });
+  if (!original) throw Errors.NotFound('Appointment not found');
+  if (!['booked', 'confirmed'].includes(original.status)) throw Errors.BadRequest(`A ${original.status} appointment cannot be rescheduled`);
+  const startsAt = new Date(req.body.startsAt);
+  if (isNaN(+startsAt)) throw Errors.BadRequest('A valid new start time is required');
+  const length = +original.endsAt - +original.startsAt;
+  const endsAt = req.body.endsAt ? new Date(req.body.endsAt) : new Date(+startsAt + length);
+  if (isNaN(+endsAt) || endsAt <= startsAt) throw Errors.BadRequest('A valid new time range is required');
+  for (const key of ['providerId', 'roomId']) if (req.body[key] && !Types.ObjectId.isValid(req.body[key])) throw Errors.BadRequest(`Invalid ${key}`);
+
+  const replacement = await Appointment.create({
+    clinicId: original.clinicId, locationId: original.locationId, patientId: original.patientId, treatmentId: original.treatmentId,
+    providerId: req.body.providerId || original.providerId, roomId: req.body.roomId === undefined ? original.roomId : req.body.roomId || null,
+    startsAt, endsAt, priceCents: original.priceCents, notes: original.notes, type: original.type, status: 'booked', rescheduledFromId: original._id,
+  });
+  original.status = 'rescheduled';
+  await original.save();
+  res.status(201).json({ success: true, data: { ...replacement.toObject(), id: String(replacement._id), rescheduledFromId: String(original._id) } });
+}));
 
 router.delete(
   '/appointments/:id',
@@ -322,16 +387,34 @@ router.get(
   })
 );
 
+/** commissionPct (0-100) and hourly cost; accepts hourlyCostCents or hourlyCost in dollars. Only returns fields that were sent. */
+function readProviderCosts(body: any): { commissionPct?: number; hourlyCostCents?: number } {
+  const out: { commissionPct?: number; hourlyCostCents?: number } = {};
+  if (body.commissionPct !== undefined && body.commissionPct !== '') {
+    const pct = Number(body.commissionPct);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) throw Errors.BadRequest('Commission must be between 0 and 100');
+    out.commissionPct = pct;
+  }
+  if (body.hourlyCostCents !== undefined || body.hourlyCost !== undefined) {
+    const cents = body.hourlyCostCents !== undefined ? Number(body.hourlyCostCents) : toCents(body.hourlyCost);
+    if (!Number.isInteger(cents) || cents < 0) throw Errors.BadRequest('Hourly cost must be zero or more');
+    out.hourlyCostCents = cents;
+  }
+  return out;
+}
+
 router.post('/providers', asyncHandler(async (req: Request, res: Response) => {
   const displayName = String(req.body.displayName || req.body.name || '').trim();
   if (!displayName) throw Errors.BadRequest('Provider name is required');
-  const provider = await Provider.create({ clinicId: req.user!.clinicId, displayName, email: req.body.email || null, phone: req.body.phone || null, qualifications: req.body.qualifications || [], status: 'active' });
+  const costs = readProviderCosts(req.body);
+  const provider = await Provider.create({ clinicId: req.user!.clinicId, displayName, ...costs, email: req.body.email || null, phone: req.body.phone || null, qualifications: req.body.qualifications || [], status: 'active' });
   res.status(201).json({ success: true, data: { ...provider.toObject(), id: provider._id.toString() } });
 }));
 
 router.put('/providers/:id', asyncHandler(async (req: Request, res: Response) => {
   const update: Record<string, unknown> = {};
   for (const key of ['displayName', 'email', 'phone', 'qualifications', 'status']) if (req.body[key] !== undefined) update[key] = req.body[key];
+  Object.assign(update, readProviderCosts(req.body));
   const provider = await Provider.findByIdAndUpdate(req.params.id, { $set: update }, { new: true, runValidators: true }).lean();
   if (!provider) throw Errors.NotFound('Provider not found');
   res.json({ success: true, data: { ...provider, id: provider._id.toString() } });
@@ -428,7 +511,7 @@ router.get(
     const dayEnd = toUtc(1440);
     const appointments = await Appointment.find({
       providerId: req.params.providerId,
-      status: { $nin: ['cancelled', 'no_show'] },
+      status: { $nin: ['cancelled', 'no_show', 'rescheduled'] },
       startsAt: { $lt: dayEnd },
       endsAt: { $gt: dayStart },
     }).select('startsAt endsAt').lean();

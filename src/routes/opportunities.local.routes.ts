@@ -1,3 +1,4 @@
+import { toCents } from '../utils/money';
 import { Router } from 'express';
 import { Types } from 'mongoose';
 import { authenticate } from '../middleware/auth';
@@ -90,7 +91,7 @@ router.post('/', authenticate, asyncHandler(async (req, res) => {
   const valueInCents = estimatedValueCents != null
     ? Number(estimatedValueCents)
     : monetaryValue != null
-      ? Math.round(Number(monetaryValue) * 100)
+      ? toCents(monetaryValue)
       : 0;
 
   const opportunity = await Opportunity.create({

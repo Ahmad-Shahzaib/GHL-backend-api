@@ -23,6 +23,7 @@ test('dashboard keeps appointments and payments out of empty contact and opportu
   const { getDashboardStats } = require('../dist/src/services/analyticsService');
 
   t.mock.method(Appointment, 'countDocuments', async () => 5);
+  t.mock.method(Appointment, 'find', () => ({ select: () => ({ lean: async () => [] }) })); // consult conversion lookup (no consults)
   t.mock.method(Patient, 'countDocuments', async () => 0);
   t.mock.method(Patient, 'aggregate', async () => []);
   t.mock.method(Opportunity, 'aggregate', async () => []);
@@ -35,6 +36,8 @@ test('dashboard keeps appointments and payments out of empty contact and opportu
   });
 
   assert.equal(stats.totalAppointments, 5);
+  assert.equal(stats.consultsAttended, 0);
+  assert.equal(stats.consultConversionRate, null);
   assert.equal(stats.totalRevenue, 300);
   assert.equal(stats.avgDailyRevenue, 30);
   assert.equal(stats.totalContacts, 0);

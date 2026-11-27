@@ -1,3 +1,5 @@
+import { resolvePermissions } from '../utils/permissions';
+import { issueChallenge } from './twoFactor.routes';
 import { Router, Request, Response } from 'express';
 import { authService } from '../services/authService';
 import { authenticate } from '../middleware/auth';
@@ -126,7 +128,11 @@ router.post(
     const { email, password } = req.body;
     if (!email || !password) throw Errors.BadRequest('Email and password required');
 
-    const { token, user } = await authService.login(email, password);
+    const { token, user, twoFactorRequired } = await authService.login(email, password);
+    if (twoFactorRequired) {
+      // Password was right, but the session only opens after the authenticator code.
+      return void res.json({ success: true, data: { requires2FA: true, challengeToken: issueChallenge(user._id.toString()) } });
+    }
 
     const response: ApiResponse<{ token: string; user: { id: string; email: string; locationId?: string; plan: string; role: string; companyName?: string; desiredLocationName?: string; fullName?: string } }> = {
       success: true,
@@ -141,7 +147,8 @@ router.post(
           companyName: user.companyName || '',
           desiredLocationName: user.desiredLocationName || DEFAULT_SITE_NAME,
           fullName: user.fullName || '',
-        },
+          permissions: resolvePermissions(user.role, user.permissions),
+        } as any,
       },
     };
 
@@ -271,6 +278,7 @@ router.get(
       locationId?: string;
       companyId?: string;
       role?: string;
+      permissions?: string[];
       companyName?: string;
       desiredLocationName?: string;
       fullName?: string;
@@ -287,6 +295,7 @@ router.get(
         companyName: currentUser?.companyName || '',
         desiredLocationName: currentUser?.desiredLocationName || DEFAULT_SITE_NAME,
         fullName: currentUser?.fullName || '',
+        permissions: req.user!.permissions,
         onboardingCompleted: clinic?.onboardingCompleted ?? false,
         onboardingStep: clinic?.onboardingStep ?? 0,
       },

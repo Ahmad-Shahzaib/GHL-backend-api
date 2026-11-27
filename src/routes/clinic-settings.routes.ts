@@ -1,5 +1,6 @@
+import { PERMISSIONS } from '../utils/permissions';
 import { Router, Request, Response } from 'express';
-import { authenticate, requireRole } from '../middleware/auth';
+import { authenticate, requirePermission } from '../middleware/auth';
 import { asyncHandler, Errors } from '../middleware/errorHandler';
 import { Clinic } from '../models/tenancy/Clinic';
 
@@ -8,7 +9,8 @@ const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_LOGO_BYTES = 2 * 1024 * 1024;
 
-router.use(authenticate, requireRole('owner'));
+// Any signed-in clinic user may read (branding); changing settings needs the 'settings' permission.
+router.use(authenticate, requirePermission('settings', [...PERMISSIONS]));
 
 const responseData = (clinic: any) => ({
   clinicName: clinic.name,
@@ -22,6 +24,7 @@ const responseData = (clinic: any) => ({
   logo: clinic.logo || '',
   primaryColor: clinic.primaryColor || '#c9a96e',
   secondaryColor: clinic.secondaryColor || '#0a0a0f',
+  lapsedAfterDays: clinic.lapsedAfterDays || 180,
 });
 
 router.get('/', asyncHandler(async (req: Request, res: Response) => {
@@ -38,6 +41,11 @@ router.put('/', asyncHandler(async (req: Request, res: Response) => {
   const primaryColor = String(body.primaryColor || '#c9a96e').trim();
   const secondaryColor = String(body.secondaryColor || '#0a0a0f').trim();
   const logo = String(body.logo || '');
+  let lapsedAfterDays: number | undefined;
+  if (body.lapsedAfterDays !== undefined && body.lapsedAfterDays !== '') {
+    lapsedAfterDays = Number(body.lapsedAfterDays);
+    if (!Number.isInteger(lapsedAfterDays) || lapsedAfterDays < 30 || lapsedAfterDays > 1095) throw Errors.BadRequest('Lapsed-after days must be a whole number between 30 and 1095');
+  }
 
   if (!clinicName || clinicName.length > 160) throw Errors.BadRequest('Clinic name is required and must be at most 160 characters');
   if (clinicEmail && !EMAIL.test(clinicEmail)) throw Errors.BadRequest('Clinic email must be valid');
@@ -66,6 +74,7 @@ router.put('/', asyncHandler(async (req: Request, res: Response) => {
       logo: logo || null,
       primaryColor,
       secondaryColor,
+      ...(lapsedAfterDays !== undefined ? { lapsedAfterDays } : {}),
     } },
     { new: true, runValidators: true },
   ).lean();

@@ -1,3 +1,6 @@
+import { lifecycleScheduler } from './src/services/lifecycleService';
+import { membershipScheduler } from './src/services/membershipService';
+import { bootConnectors, syncScheduler } from './src/connectors';
 import dns from 'dns';
 try {
   dns.setServers(['8.8.8.8', '1.1.1.1']);
@@ -94,6 +97,12 @@ const startServer = async (): Promise<void> => {
     logger.info(`Server is running on port ${port}`);
     logger.info(`Environment: ${config.NODE_ENV}`);
     logger.info(`API Documentation: http://localhost:${port}/api`);
+    if (config.NODE_ENV !== 'test') {
+      lifecycleScheduler.start();
+      membershipScheduler.start();
+      bootConnectors();
+      syncScheduler.start();
+    }
 
   });
 };

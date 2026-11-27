@@ -1,7 +1,8 @@
-import mongoose, { Document, Schema } from 'mongoose';
+import mongoose, { Document, Schema, Types } from 'mongoose';
 import { tenantOptions } from '../shared';
 
 export interface IClinic extends Document {
+  agencyId: Types.ObjectId | null;
   name: string;
   slug: string;
   timezone: string;
@@ -12,6 +13,8 @@ export interface IClinic extends Document {
   stripeCustomerId: string | null;
   stripeSubscriptionId: string | null;
   deletedAt: Date | null;
+  /** Days without an attended visit before a patient becomes "lapsed". */
+  lapsedAfterDays: number;
   onboardingCompleted: boolean;
   onboardingStep: number;
   onboardingData: Record<string, any>;
@@ -28,6 +31,7 @@ export interface IClinic extends Document {
 }
 
 const schema = new Schema<IClinic>({
+  agencyId: { type: Schema.Types.ObjectId, ref: 'Agency', default: null, index: true },
   name: { type: String, required: true, trim: true },
   slug: { type: String, required: true, lowercase: true, trim: true },
   timezone: { type: String, required: true },
@@ -38,6 +42,7 @@ const schema = new Schema<IClinic>({
   stripeCustomerId: { type: String, default: undefined },
   stripeSubscriptionId: { type: String, default: undefined },
   deletedAt: { type: Date, default: null },
+  lapsedAfterDays: { type: Number, default: 180, min: 30, max: 1095 },
   onboardingCompleted: { type: Boolean, default: false },
   onboardingStep: { type: Number, default: 0 },
   onboardingData: { type: Schema.Types.Mixed, default: {} },

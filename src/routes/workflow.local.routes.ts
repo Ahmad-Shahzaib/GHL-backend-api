@@ -45,7 +45,7 @@ router.get('/analysis/violations', asyncHandler(async (req: Request, res: Respon
       $match: {
         clinicId,
         startsAt: { $gte: range.start, $lte: range.end },
-        status: { $nin: ['cancelled', 'no_show'] },
+        status: { $nin: ['cancelled', 'no_show', 'rescheduled'] },
       },
     },
     {
@@ -125,7 +125,7 @@ router.get('/schedule/blocks', asyncHandler(async (req: Request, res: Response) 
       $match: {
         clinicId,
         startsAt: { $gte: range.start, $lt: range.end },
-        status: { $nin: ['cancelled', 'no_show'] },
+        status: { $nin: ['cancelled', 'no_show', 'rescheduled'] },
       },
     },
     {
@@ -198,7 +198,7 @@ router.get('/stats/summary', asyncHandler(async (req: Request, res: Response) =>
         $group: {
           _id: null,
           total: { $sum: 1 },
-          completed: { $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] } },
+          completed: { $sum: { $cond: [{ $in: ['$status', ['completed', 'showed']] }, 1, 0] } },
         },
       },
     ]),
@@ -207,7 +207,7 @@ router.get('/stats/summary', asyncHandler(async (req: Request, res: Response) =>
         $match: {
           clinicId,
           startsAt: { $gte: range.start, $lte: range.end },
-          status: { $nin: ['cancelled', 'no_show'] },
+          status: { $nin: ['cancelled', 'no_show', 'rescheduled'] },
         },
       },
       {

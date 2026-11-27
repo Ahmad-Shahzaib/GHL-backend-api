@@ -20,7 +20,7 @@ const envSchema = z.object({
 
   // Rate Limiting
   RATE_LIMIT_WINDOW_MS:   z.coerce.number().default(900000),
-  RATE_LIMIT_MAX_REQUESTS: z.coerce.number().default(100),
+  RATE_LIMIT_MAX_REQUESTS: z.coerce.number().default(1500), // a dashboard page makes ~10 API calls; 100 per 15 min locked normal users out
 
   // MongoDB
   MONGODB_URI: z.string().min(1, 'MONGODB_URI is required'),

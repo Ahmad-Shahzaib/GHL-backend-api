@@ -5,7 +5,8 @@ export interface IEquipment extends Document {
   clinicId: Types.ObjectId;
   externalId?: string;
   monthlyCostCents?: number;
-  locationId:     string;
+  purchaseCostCents?: number;
+  locationId?:    Types.ObjectId | null;
   name:           string;
   is_fully_paid:  boolean;
   monthly_cost:   number;
@@ -18,7 +19,8 @@ const EquipmentSchema = new Schema<IEquipment>(
     clinicId:         { type: Schema.Types.ObjectId, ref: 'Clinic', required: true, index: true },
     externalId:       { type: String, trim: true },
     monthlyCostCents: { type: Number, min: 0, validate: Number.isInteger },
-    locationId:    { type: String, required: true, index: true },
+    purchaseCostCents: { type: Number, min: 0, validate: Number.isInteger, default: 0 },
+    locationId:    { type: Schema.Types.ObjectId, ref: 'Location', default: undefined, index: true },
     name:          { type: String, required: true },
     is_fully_paid: { type: Boolean, default: false },
     monthly_cost:  { type: Number, default: 0 },

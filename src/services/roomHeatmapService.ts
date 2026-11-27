@@ -18,7 +18,7 @@ export async function calculateHeatmapData(clinicId: Types.ObjectId, start: Date
       $match: {
         clinicId,
         startsAt: { $gte: start, $lte: end },
-        status: { $nin: ['cancelled', 'canceled', 'no_show'] },
+        status: { $nin: ['cancelled', 'canceled', 'no_show', 'rescheduled'] },
         deletedAt: null,
       },
     },

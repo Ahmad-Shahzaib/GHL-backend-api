@@ -1,6 +1,7 @@
 import { Types } from 'mongoose';
 import { Appointment, Opportunity, Patient, Payment, Pipeline } from '../models';
 import { DateRange } from '../utils/dateRange';
+import { getConsultConversion } from './conversionService';
 
 const clinic = (clinicId: string) => new Types.ObjectId(clinicId);
 
@@ -9,7 +10,7 @@ export async function getKpiData(clinicId: string, range: DateRange) {
   const [patientsRows, opportunityRows, appointmentRows, paymentRows, revenueTrend, contactsTrend, opportunitiesTrend] = await Promise.all([
     Patient.aggregate([{ $match: { clinicId: id, createdAt: { $gte: range.start, $lte: range.end } } }, { $count: 'total' }]),
     Opportunity.aggregate([{ $match: { clinicId: id, openedAt: { $gte: range.start, $lte: range.end } } }, { $group: { _id: null, total: { $sum: 1 }, valueCents: { $sum: '$estimatedValueCents' }, won: { $sum: { $cond: [{ $eq: ['$status', 'won'] }, 1, 0] } }, closeDays: { $avg: { $cond: [{ $and: ['$closedAt', { $gt: ['$closedAt', '$openedAt'] }] }, { $divide: [{ $subtract: ['$closedAt', '$openedAt'] }, 86400000] }, null] } } } }]),
-    Appointment.aggregate([{ $match: { clinicId: id, startsAt: { $gte: range.start, $lte: range.end } } }, { $group: { _id: null, total: { $sum: 1 }, completedHours: { $sum: { $cond: [{ $eq: ['$status', 'completed'] }, { $divide: [{ $subtract: ['$endsAt', '$startsAt'] }, 3600000] }, 0] } }, noShows: { $sum: { $cond: [{ $eq: ['$status', 'no_show'] }, 1, 0] } } } }]),
+    Appointment.aggregate([{ $match: { clinicId: id, status: { $ne: 'rescheduled' }, startsAt: { $gte: range.start, $lte: range.end } } }, { $group: { _id: null, total: { $sum: 1 }, completedHours: { $sum: { $cond: [{ $in: ['$status', ['completed', 'showed']] }, { $divide: [{ $subtract: ['$endsAt', '$startsAt'] }, 3600000] }, 0] } }, noShows: { $sum: { $cond: [{ $eq: ['$status', 'no_show'] }, 1, 0] } } } }]),
     Payment.aggregate([{ $match: { clinicId: id, paidAt: { $gte: range.start, $lte: range.end }, status: 'succeeded' } }, { $group: { _id: null, revenueCents: { $sum: '$amountCents' }, count: { $sum: 1 } } }]),
     Payment.aggregate([{ $match: { clinicId: id, paidAt: { $gte: range.start, $lte: range.end }, status: 'succeeded' } }, { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$paidAt', timezone: 'UTC' } }, revenueCents: { $sum: '$amountCents' } } }, { $sort: { _id: 1 } }]),
     Patient.aggregate([{ $match: { clinicId: id, createdAt: { $gte: range.start, $lte: range.end } } }, { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: 'UTC' } }, count: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
@@ -29,7 +30,7 @@ export async function getDashboardStats(clinicId: string, range: DateRange) {
   const [patientTotal, opportunityTotals, appointmentTotal, paymentRows, recentContacts, recentOpportunities, pipelineRows, pipelines] = await Promise.all([
     Patient.countDocuments(patientFilter),
     Opportunity.aggregate([{ $match: { clinicId: id, openedAt: { $gte: range.start, $lte: range.end } } }, { $group: { _id: null, total: { $sum: 1 }, valueCents: { $sum: '$estimatedValueCents' } } }]),
-    Appointment.countDocuments({ clinicId: id, deletedAt: null, startsAt: { $gte: range.start, $lte: range.end } }),
+    Appointment.countDocuments({ clinicId: id, deletedAt: null, status: { $nin: ['cancelled', 'rescheduled'] }, startsAt: { $gte: range.start } }),
     Payment.aggregate([{ $match: { clinicId: id, paidAt: { $gte: range.start, $lte: range.end }, status: 'succeeded' } }, { $group: { _id: null, totalCents: { $sum: '$amountCents' } } }]),
     Patient.aggregate([{ $match: patientFilter }, { $sort: { createdAt: -1 } }, { $limit: 50 }, { $project: { id: '$_id', _id: 0, firstName: 1, lastName: 1, email: 1, phone: 1, dateAdded: '$createdAt' } }]),
     Opportunity.aggregate([{ $match: { clinicId: id, openedAt: { $gte: range.start, $lte: range.end } } }, { $sort: { openedAt: -1 } }, { $limit: 50 }, { $project: { id: '$_id', _id: 0, name: '$title', monetaryValue: { $divide: ['$estimatedValueCents', 100] }, status: 1, dateAdded: '$openedAt' } }]),
@@ -37,6 +38,8 @@ export async function getDashboardStats(clinicId: string, range: DateRange) {
     Pipeline.find({ clinicId: id }).lean(),
   ]);
 
+  const consult = await getConsultConversion(clinicId, range);
+  const upcomingAppointments = await Appointment.countDocuments({ clinicId: id, deletedAt: null, status: { $in: ['booked', 'confirmed'] }, startsAt: { $gte: new Date() } });
   const totalRevenue = (paymentRows[0]?.totalCents || 0) / 100;
   const oppValue = (opportunityTotals[0]?.valueCents || 0) / 100;
   const totalPipelineValue = oppValue;
@@ -61,6 +64,9 @@ export async function getDashboardStats(clinicId: string, range: DateRange) {
     totalOpportunities,
     totalOpportunityValue: oppValue,
     totalAppointments: appointmentTotal,
+    upcomingAppointments,
+    consultsAttended: consult.consultsAttended,
+    consultConversionRate: consult.conversionRate,
     totalRevenue,
     avgDailyRevenue,
     totalPipelineValue,

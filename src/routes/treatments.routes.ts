@@ -1,3 +1,4 @@
+import { toCents } from '../utils/money';
 import { Router, Request, Response } from 'express';
 import { authenticate } from '../middleware/auth';
 import { asyncHandler, Errors } from '../middleware/errorHandler';
@@ -9,16 +10,40 @@ const router = Router();
 
 // ── RPH helpers ────────────────────────────────────────────────────────────
 
-function calcRph(price: number, duration: number, buffer: number, setup: number): number {
+export function calcRph(price: number, duration: number, buffer: number, setup: number): number {
   const totalMin = duration + buffer + setup;
   return totalMin > 0 ? Math.round((price / totalMin) * 60) : 0;
 }
 
-function assignRphTier(rph: number): number {
+export function assignRphTier(rph: number): number {
   if (rph >= 800) return 1;
   if (rph >= 500) return 2;
   if (rph >= 300) return 3;
   return 4;
+}
+
+/** Add price/margin figures. Price is stored in dollars; cost of goods in cents. */
+export function withMargin<T extends { price?: number; costOfGoodsCents?: number }>(t: T) {
+  const priceCents = toCents(t.price || 0);
+  const costCents = t.costOfGoodsCents || 0;
+  const marginCents = priceCents - costCents;
+  return { ...t, costOfGoodsCents: costCents, marginCents, marginPct: priceCents > 0 ? Math.round((marginCents / priceCents) * 1000) / 10 : 0 };
+}
+
+/** Cost of goods from body: costOfGoodsCents, or cost_of_goods in dollars. Units used is a plain number. */
+export function readCosts(body: any): { costOfGoodsCents?: number; unitsUsed?: number } {
+  const out: { costOfGoodsCents?: number; unitsUsed?: number } = {};
+  if (body.costOfGoodsCents !== undefined || (body.cost_of_goods !== undefined && body.cost_of_goods !== '')) {
+    const cents = body.costOfGoodsCents !== undefined ? Number(body.costOfGoodsCents) : toCents(body.cost_of_goods);
+    if (!Number.isInteger(cents) || cents < 0) throw Errors.BadRequest('Cost of goods must be zero or more');
+    out.costOfGoodsCents = cents;
+  }
+  if (body.unitsUsed !== undefined && body.unitsUsed !== '') {
+    const units = Number(body.unitsUsed);
+    if (!Number.isFinite(units) || units < 0) throw Errors.BadRequest('Units used must be zero or more');
+    out.unitsUsed = units;
+  }
+  return out;
 }
 
 // ── Routes ─────────────────────────────────────────────────────────────────
@@ -42,7 +67,7 @@ router.get('/', authenticate, asyncHandler(async (req: Request, res: Response) =
   if (category) filter.category = category;
 
   const [treatments, total] = await Promise.all([
-    Treatment.find(filter).skip((page - 1) * limit).limit(limit).lean(),
+    Treatment.find(filter).skip((page - 1) * limit).limit(limit).lean().then(rows => rows.map(withMargin)),
     Treatment.countDocuments(filter),
   ]);
 
@@ -57,7 +82,7 @@ router.get('/', authenticate, asyncHandler(async (req: Request, res: Response) =
 router.get('/:id', authenticate, asyncHandler(async (req: Request, res: Response) => {
   const treatment = await Treatment.findById(req.params.id).lean();
   if (!treatment) throw Errors.NotFound('Treatment not found');
-  res.json({ success: true, data: treatment });
+  res.json({ success: true, data: withMargin(treatment) });
 }));
 
 // POST create treatment
@@ -95,15 +120,21 @@ router.post('/', authenticate, asyncHandler(async (req: Request, res: Response) 
     room_type:              room_type              || '',
     provider_qualification: provider_qualification || '',
     isActive: true,
+    ...readCosts(req.body),
   });
 
   logger.info(`Treatment created: ${name} (RPH $${rph}, Tier ${assignRphTier(rph)}) for location ${locationId}`);
-  res.status(201).json({ success: true, data: treatment });
+  res.status(201).json({ success: true, data: withMargin(treatment.toObject()) });
 }));
 
 // PUT update treatment
 router.put('/:id', authenticate, asyncHandler(async (req: Request, res: Response) => {
-  const update = { ...req.body };
+  // Whitelist: the body must never be able to change clinicId, ids or computed fields.
+  const update: Record<string, any> = {};
+  for (const key of ['name', 'category', 'price', 'duration_minutes', 'buffer_minutes', 'setup_minutes', 'required_equipment', 'prime_hour_eligible', 'room_type', 'provider_qualification', 'isActive']) {
+    if (req.body[key] !== undefined) update[key] = req.body[key];
+  }
+  Object.assign(update, readCosts(req.body));
 
   // Recompute RPH + tier whenever price or any time field changes
   const price    = parseFloat(update.price)            ?? undefined;
@@ -128,7 +159,7 @@ router.put('/:id', authenticate, asyncHandler(async (req: Request, res: Response
 
   const treatment = await Treatment.findByIdAndUpdate(req.params.id, update, { new: true }).lean();
   if (!treatment) throw Errors.NotFound('Treatment not found');
-  res.json({ success: true, data: treatment });
+  res.json({ success: true, data: withMargin(treatment) });
 }));
 
 // DELETE treatment

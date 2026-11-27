@@ -9,10 +9,10 @@ const primeHours = [10, 11, 12, 13, 14, 15, 16, 17];
 export async function getReportsData(clinicId: string, { start, end }: DateRange): Promise<ReportsData & { totalOpportunityValue: number }> {
   const id = new Types.ObjectId(clinicId);
   const dates = { $gte: start, $lte: end };
-  const completed = { $eq: ['$status', 'completed'] };
+  const completed = { $in: ['$status', ['completed', 'showed']] };
   const [appointments, payments, opportunities, heatmap] = await Promise.all([
     Appointment.aggregate([
-      { $match: { clinicId: id, startsAt: dates, deletedAt: null } },
+      { $match: { clinicId: id, startsAt: dates, deletedAt: null, status: { $ne: 'rescheduled' } } },
       { $group: {
         _id: null,
         total: { $sum: 1 },

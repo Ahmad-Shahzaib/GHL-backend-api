@@ -14,6 +14,8 @@ export interface ITreatment extends Document {
   buffer_minutes:         number;
   setup_minutes:          number;
   required_equipment:     string[];
+  costOfGoodsCents:       number;
+  unitsUsed:              number;
   prime_hour_eligible:    boolean;
   revenue_per_hour:       number;
   rph_tier:               number;
@@ -37,6 +39,8 @@ const TreatmentSchema = new Schema<ITreatment>({
   buffer_minutes:         { type: Number, default: 10 },
   setup_minutes:          { type: Number, default: 0 },
   required_equipment:     { type: [String], default: [] },
+  costOfGoodsCents:       { type: Number, min: 0, validate: Number.isInteger, default: 0 },
+  unitsUsed:              { type: Number, min: 0, default: 0 },
   prime_hour_eligible:    { type: Boolean, default: true },
   revenue_per_hour:       { type: Number, default: 0 },
   rph_tier:               { type: Number, default: 4 },

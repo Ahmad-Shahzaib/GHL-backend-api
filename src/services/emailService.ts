@@ -32,6 +32,22 @@ class EmailService {
     logger.info(`Welcome email sent to ${email}`);
   }
 
+  async sendMagicLink(email: string, token: string): Promise<void> {
+    const link = `${config.FRONTEND_URL}/magic-login?token=${token}`;
+    await this.transporter.sendMail({
+      from: config.EMAIL_FROM,
+      to: email,
+      subject: 'Clinic Engine — Your sign-in link',
+      html: `
+        <h2>Sign in to Clinic Engine</h2>
+        <p>Click the button below to sign in. The link works once and expires in 15 minutes.</p>
+        <a href="${link}" style="background:#c9a96e;color:#fff;padding:12px 24px;text-decoration:none;border-radius:6px;display:inline-block;">Sign in</a>
+        <p>If you did not request this, you can ignore this email.</p>
+      `,
+    });
+    logger.info(`Magic link email sent to ${email}`);
+  }
+
   async sendPasswordReset(email: string, token: string): Promise<void> {
     const link = `${config.FRONTEND_URL}/reset-password?token=${token}`;
     await this.transporter.sendMail({

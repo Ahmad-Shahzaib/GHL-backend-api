@@ -5,6 +5,7 @@ const DEFAULT_SITE_NAME = 'Genix Intelligent Dashboard';
 
 export interface IUser extends Document {
   clinicId?: Types.ObjectId | null;
+  agencyId?: Types.ObjectId | null;
   email: string;
   fullName: string;
   companyName: string;
@@ -20,7 +21,8 @@ export interface IUser extends Document {
   plan: 'basic' | 'pro' | 'agency' | 'full-intelligence' | 'testing' | 'superadmin';
   status: 'pending' | 'active';
   isActive: boolean;
-  role: 'owner' | 'staff' | 'superadmin';
+  role: 'owner' | 'agency_admin' | 'manager' | 'front_desk' | 'provider' | 'viewer' | 'staff' | 'superadmin';
+  permissions?: string[];
   stripeCustomerId: string | null;
   stripeSubscriptionId: string | null;
   passwordHash: string | null;
@@ -28,6 +30,12 @@ export interface IUser extends Document {
   passwordSetTokenExpiry: Date | null;
   passwordResetToken: string | null;
   passwordResetTokenExpiry: Date | null;
+  magicLinkToken?: string | null;
+  magicLinkExpiry?: Date | null;
+  totpEnabled?: boolean;
+  totpSecretEnc?: string | null;
+  totpLastStep?: number | null;
+  recoveryCodes?: string[];
   lastLogin?: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -36,6 +44,7 @@ export interface IUser extends Document {
 const UserSchema = new Schema<IUser>(
   {
     clinicId:             { type: Schema.Types.ObjectId, ref: 'Clinic', required: false, default: null, index: true },
+    agencyId:             { type: Schema.Types.ObjectId, ref: 'Agency', default: null, index: true },
     email:               { type: String, required: true, lowercase: true, trim: true },
     fullName:            { type: String, required: false, default: '', trim: true },
     companyName:         { type: String, required: false, default: '', trim: true },
@@ -58,8 +67,15 @@ const UserSchema = new Schema<IUser>(
     passwordSetTokenExpiry:  { type: Date, default: null },
     passwordResetToken:      { type: String, default: null },
     passwordResetTokenExpiry:{ type: Date, default: null },
+    magicLinkToken:          { type: String, default: null, select: false },
+    magicLinkExpiry:         { type: Date, default: null },
+    totpEnabled:             { type: Boolean, default: false },
+    totpSecretEnc:           { type: String, default: null, select: false },
+    totpLastStep:            { type: Number, default: null },
+    recoveryCodes:           { type: [String], default: [], select: false },
     lastLogin:               { type: Date, default: null },
-    role:                   { type: String, enum: ['owner', 'staff', 'superadmin'], default: 'staff' },
+    role:                   { type: String, enum: ['owner', 'agency_admin', 'manager', 'front_desk', 'provider', 'viewer', 'staff', 'superadmin'], default: 'staff' },
+    permissions:            { type: [String], default: undefined },
   },
   { timestamps: true }
 );

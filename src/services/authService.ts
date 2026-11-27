@@ -240,7 +240,7 @@ export class AuthService {
     return user;
   }
 
-  async login(email: string, password: string): Promise<{ token: string; user: IUser }> {
+  async login(email: string, password: string): Promise<{ token: string; user: IUser; twoFactorRequired?: boolean }> {
     const normalizedEmail = String(email).trim().toLowerCase();
     const user = await User.findOne({ email: normalizedEmail, isActive: true });
     if (!user || !user.passwordHash) {
@@ -252,10 +252,17 @@ export class AuthService {
       throw Errors.Unauthorized('Invalid credentials');
     }
 
+    // With 2FA on, the password alone does not open a session: the caller must complete a TOTP challenge.
+    if (user.totpEnabled) return { token: '', user, twoFactorRequired: true };
+
+    return { token: await this.startSession(user), user };
+  }
+
+  /** Mark the user as logged in and issue their session token. */
+  async startSession(user: IUser): Promise<string> {
     user.lastLogin = new Date();
     await user.save();
-
-    const token = this.generateToken({
+    return this.generateToken({
       id: user._id.toString(),
       clinicId: user.clinicId ? user.clinicId.toString() : '',
       email: user.email,
@@ -264,8 +271,6 @@ export class AuthService {
       permissions: [],
       role: user.role,
     });
-
-    return { token, user };
   }
 
   // FIX #3 — return user object so frontend can store locationId in localStorage
@@ -303,23 +308,31 @@ export class AuthService {
   }
 
   async forgotPassword(email: string): Promise<void> {
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ email: String(email).trim().toLowerCase(), isActive: true });
     if (!user) return;
 
+    // Only a hash is stored; the raw token travels by email only.
     const token = crypto.randomBytes(32).toString('hex');
-    user.passwordResetToken = token;
+    user.passwordResetToken = crypto.createHash('sha256').update(token).digest('hex');
     user.passwordResetTokenExpiry = new Date(Date.now() + 60 * 60 * 1000);
     await user.save();
 
-    await emailService.sendPasswordReset(user.email, token);
+    try {
+      await emailService.sendPasswordReset(user.email, token);
+    } catch (error) {
+      // Never reveal delivery problems to the caller (that would leak which emails exist).
+      logger.error('Password reset email failed', { error: error instanceof Error ? error.message : String(error) });
+      if (config.NODE_ENV !== 'production') logger.info(`[dev] password reset link: ${config.FRONTEND_URL}/reset-password?token=${token}`);
+    }
   }
 
   async resetPassword(token: string, password: string): Promise<void> {
+    if (String(password).length < 8) throw Errors.BadRequest('Password must be at least 8 characters');
     const user = await User.findOne({
-      passwordResetToken: token,
+      passwordResetToken: crypto.createHash('sha256').update(String(token)).digest('hex'),
       passwordResetTokenExpiry: { $gt: new Date() },
     });
-    if (!user) throw new Error('Token invalid or expired');
+    if (!user) throw Errors.BadRequest('This reset link is invalid or has expired');
 
     user.passwordHash = await bcrypt.hash(password, 12);
     user.passwordResetToken = null;

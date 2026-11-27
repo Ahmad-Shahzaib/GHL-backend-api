@@ -48,6 +48,11 @@ test('every registered tenant model filters clinic B records from clinic A', asy
       .filter(model => model.schema.path('clinicId'));
     assert.ok(tenantModels.length >= 10, 'expected the tenant model registry to be loaded');
     for (const model of tenantModels) {
+      // This test only checks clinic scoping, so bare documents are inserted. Wait for background index builds and drop the
+      // indexes first: a unique index on other fields (e.g. provider overrides) would otherwise reject the second bare document
+      // depending on whether the build had finished yet.
+      await model.init().catch(() => undefined);
+      await model.collection.dropIndexes().catch(() => undefined);
       const idA = new mongoose.Types.ObjectId();
       const idB = new mongoose.Types.ObjectId();
       await model.collection.insertMany([

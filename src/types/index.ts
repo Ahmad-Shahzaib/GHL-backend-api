@@ -53,19 +53,21 @@ export interface OpportunityFilterParams extends PaginationParams {
 export interface AuthUser {
   id: string;
   clinicId: string;
+  agencyId?: string;
+  activeLocationId?: string;
   email: string;
   firstName?: string;
   lastName?: string;
   locationId?: string;
   companyId?: string;
   permissions: string[];
-  role: 'owner' | 'staff' | 'superadmin';
+  role: 'owner' | 'agency_admin' | 'manager' | 'front_desk' | 'provider' | 'viewer' | 'staff' | 'superadmin';
 }
 
 export interface JWTPayload {
   userId: string;
   clinicId: string;
-  role: 'owner' | 'staff' | 'superadmin';
+  role: 'owner' | 'agency_admin' | 'manager' | 'front_desk' | 'provider' | 'viewer' | 'staff' | 'superadmin';
   email: string;
   locationId?: string;
   companyId?: string;
