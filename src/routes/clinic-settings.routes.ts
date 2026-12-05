@@ -25,6 +25,7 @@ const responseData = (clinic: any) => ({
   primaryColor: clinic.primaryColor || '#c9a96e',
   secondaryColor: clinic.secondaryColor || '#0a0a0f',
   lapsedAfterDays: clinic.lapsedAfterDays || 180,
+  capiEnabled: Boolean(clinic.marketing?.capiEnabled),
 });
 
 router.get('/', asyncHandler(async (req: Request, res: Response) => {
@@ -78,6 +79,14 @@ router.put('/', asyncHandler(async (req: Request, res: Response) => {
     } },
     { new: true, runValidators: true },
   ).lean();
+  if (!clinic) throw Errors.NotFound('Clinic not found');
+  res.json({ success: true, data: responseData(clinic) });
+}));
+
+/** Sending conversions to Meta is opt-in (M4.1): only hashed contact details, only for patients who gave marketing consent. */
+router.put('/marketing', requirePermission('settings'), asyncHandler(async (req: Request, res: Response) => {
+  if (typeof req.body?.capiEnabled !== 'boolean') throw Errors.BadRequest('capiEnabled must be true or false');
+  const clinic = await Clinic.findByIdAndUpdate(req.user!.clinicId, { $set: { 'marketing.capiEnabled': req.body.capiEnabled } }, { returnDocument: 'after' }).lean();
   if (!clinic) throw Errors.NotFound('Clinic not found');
   res.json({ success: true, data: responseData(clinic) });
 }));

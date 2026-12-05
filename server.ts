@@ -23,6 +23,9 @@ import apiRoutes from './src/routes';
 import { stripeWebhookRouter } from './src/routes/stripeWebhook.routes';
 import { connectDB } from './src/db/connection';
 import { ensureDemoUser } from './src/services/seedDemoService';
+import { digestScheduler } from './src/services/notifications/digest';
+import { alertRulesScheduler } from './src/services/alerts/alertRules';
+import { insightsScheduler } from './src/services/ai/insights';
 
 // Initialize Express app
 const app: Application = express();
@@ -105,6 +108,9 @@ const startServer = async (): Promise<void> => {
       membershipScheduler.start();
       bootConnectors();
       syncScheduler.start();
+      digestScheduler.start();
+      alertRulesScheduler.start();
+      insightsScheduler.start();
     }
 
   });

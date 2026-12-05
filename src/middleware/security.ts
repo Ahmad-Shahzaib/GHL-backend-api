@@ -43,7 +43,7 @@ export const helmetMiddleware = helmet({
  */
 const corsOrigins = config.CORS_ORIGIN.split(',').map(origin => origin.trim());
 
-export const corsMiddleware = cors({
+const strictCors = cors({
   origin: (origin, callback) => {
     // Allow requests with no origin (mobile apps, curl, etc.)
     if (!origin) {
@@ -76,6 +76,24 @@ export const corsMiddleware = cors({
  * Rate limiting configuration
  */
 // Per IP. A dashboard page makes ~10 API calls, so this must be generous; tune with RATE_LIMIT_MAX_REQUESTS / RATE_LIMIT_WINDOW_MS.
+/** Public lead forms are posted from clinic websites on any domain; each form checks its own allowed origins. No cookies. */
+const publicCors = cors({ origin: true, credentials: false, methods: ['GET', 'POST', 'OPTIONS'], allowedHeaders: ['Content-Type', 'X-Adgenix-Signature', 'X-Adgenix-Timestamp'], maxAge: 600 });
+
+export const corsMiddleware = (req: { path: string }, res: unknown, next: () => void): void => {
+  const handler = req.path.startsWith('/api/public/') || req.path.startsWith('/api/webhooks/meta') ? publicCors : strictCors;
+  (handler as unknown as (a: unknown, b: unknown, c: unknown) => void)(req, res, next);
+};
+
+/** Public lead submissions: per IP and form. */
+export const publicLeadLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => `${req.ip}|${req.params?.formKey || ''}`,
+  message: { success: false, error: { code: 'RATE_LIMITED', message: 'Too many submissions. Please try again later.' } },
+});
+
 export const rateLimiter = rateLimit({
   windowMs: config.RATE_LIMIT_WINDOW_MS,
   limit: config.RATE_LIMIT_MAX_REQUESTS,

@@ -15,7 +15,10 @@ import { packagesRouter, membershipsRouter } from './packages.routes';
 import { Invoice, PatientPackage, Membership } from '../models';
 import { auditMutations } from '../services/auditService';
 import { redactFields, requirePaymentRemoval } from '../middleware/redaction';
-import { Appointment, Payment, Provider, Room, Patient, Clinic } from '../models';
+import { Appointment, Payment, Provider, Room, Patient, Clinic, AiUsage, Insight } from '../models';
+import { Types } from 'mongoose';
+import { asyncHandler } from '../middleware/errorHandler';
+import { tenantContext } from '../tenancy';
 import { Treatment } from '../models/Treatment';
 import { Equipment } from '../models/Equipment';
 import { User } from '../models/User';
@@ -31,6 +34,12 @@ import treatmentsRoutes from './treatments.routes';
 import providerOverridesRoutes from './providerOverrides.routes';
 import kpiGoalsRoutes from './kpiGoals.routes';
 import { dataQualityRouter, kpisRouter } from './kpis.routes';
+import notificationsRoutes from './notifications.routes';
+import { AI_LIMITS, askAi, logAiError } from '../services/ai/askAi';
+import { generateInsights } from '../services/ai/insights';
+import leadsRoutes from './leads.routes';
+import publicLeadsRoutes from './publicLeads.routes';
+import { metaWebhookRouter } from './metaWebhook.routes';
 import equipmentRoutes from './equipment.routes';
 import base44ProxyRoutes from './base44Proxy.routes';
 import importsRoutes from './imports.routes';
@@ -113,6 +122,8 @@ router.get('/', (_req: Request, res: Response) => {
 // Mount route modules
 router.use('/webhooks/stripe', stripeWebhookRouter);
 router.use('/webhooks/integrations', integrationWebhookRouter);
+router.use('/webhooks/meta', metaWebhookRouter);
+router.use('/public', publicLeadsRoutes);
 router.use('/auth', authRoutes);
 router.use('/auth', twoFactorRoutes);
 router.use('/billing', billingRoutes);
@@ -137,6 +148,8 @@ router.use('/reports', authenticate, requirePermission('reports'), requireActive
 router.use('/alerts', authenticate, requirePermission('alerts'), requireActiveSubscription, alertsRoutes);
 router.use('/treatments', authenticate, requirePermission('treatments', ['scheduling', 'analytics']), redactFields(['costOfGoodsCents', 'marginCents', 'marginPct', 'unitsUsed'], ['treatments', 'analytics']), requireActiveSubscription, auditMutations('treatments', { treatments: Treatment }), treatmentsRoutes);
 router.use('/provider-overrides', authenticate, requirePermission('analytics'), requireActiveSubscription, auditMutations('provider-overrides'), providerOverridesRoutes);
+router.use('/notifications', authenticate, notificationsRoutes);
+router.use('/leads', authenticate, requirePermission('patients'), requireActiveSubscription, leadsRoutes);
 router.use('/kpis', authenticate, requirePermission('analytics', ['dashboard', 'reports']), requireActiveSubscription, kpisRouter);
 router.use('/data-quality', authenticate, requirePermission('analytics', ['dashboard', 'patients']), requireActiveSubscription, dataQualityRouter);
 router.use('/kpi-goals', authenticate, requirePermission('analytics', ['dashboard']), requireActiveSubscription, auditMutations('kpi-goals'), kpiGoalsRoutes);
@@ -145,21 +158,34 @@ router.use('/base44', base44ProxyRoutes);
 router.use('/imports', authenticate, requireRole('owner'), requireActiveSubscription, importsRoutes);
 router.use('/onboarding', onboardingRoutes);
 
-router.post('/ask-ai', authenticate, (req: Request, res: Response) => {
-  const text = String(req.body?.question || '').toLowerCase();
-  let answer = '';
-  if (text.includes('top treatments') || text.includes('rph')) {
-    answer = 'Your top treatments by Revenue Per Hour (RPH) are Botox ($514/hr, Tier 2) and HydraFacial ($380/hr, Tier 2). Restricting peak slots (10:00 AM – 2:00 PM) to procedures above $450/hr will protect your highest-yield hours.';
-  } else if (text.includes('utilization')) {
-    answer = 'Current room utilization is ~42%. The largest drop occurs during 9:00 AM – 11:00 AM and 2:00 PM – 3:30 PM. Booking automated follow-ups into these morning windows can lift room utilization by +15–22%.';
-  } else if (text.includes('prime-hour') || text.includes('prime hour')) {
-    answer = 'To maximize Prime-Hour Revenue: 1) Reserve 11:00 AM – 2:00 PM exclusively for Tier 1 & 2 treatments. 2) Lock entry procedures into early mornings. 3) Reduce buffer times between consecutive appointments from 15m to 10m. This unlocks an estimated +$2,993/yr in incremental upside.';
-  } else if (text.includes('reprice') || text.includes('pricing')) {
-    answer = 'Treatments under $300/hour (Tier 4) are diluting your margin. Consider repricing entry facials or bundling Dermaplaning with high-ticket serums to bring effective hourly yield above $450/hr.';
-  } else {
-    answer = 'Based on your live clinic records, high-yield procedures generate optimal revenue when scheduled during prime hours (11:00 AM – 3:00 PM).';
+/** Ask AI (M4.4): answers from this clinic's own data. Keeps the old response shape ({ answer, response }) for the dashboard. */
+router.post('/ask-ai', authenticate, requirePermission('dashboard', ['analytics', 'reports']), requireActiveSubscription, asyncHandler(async (req: Request, res: Response) => {
+  try {
+    const result = await askAi(req.user!.clinicId, String(req.body?.question || ''));
+    res.json({ success: true, answer: result.answer, response: result.answer, data: result });
+  } catch (error) {
+    logAiError(error);
+    throw error;
   }
-  res.json({ success: true, answer, response: answer });
-});
+}));
+
+router.get('/ai/insights', authenticate, requirePermission('dashboard', ['analytics', 'reports']), asyncHandler(async (req: Request, res: Response) => {
+  const latest = await Insight.findOne({ clinicId: new Types.ObjectId(req.user!.clinicId) }).sort({ createdAt: -1 }).lean();
+  res.json({ success: true, data: latest ? { id: String(latest._id), periodStart: latest.periodStart, periodEnd: latest.periodEnd, items: latest.items, source: latest.source, createdAt: latest.createdAt } : null });
+}));
+
+router.post('/ai/insights/generate', authenticate, requirePermission('analytics'), requireActiveSubscription, asyncHandler(async (req: Request, res: Response) => {
+  const doc = await generateInsights(req.user!.clinicId);
+  res.status(201).json({ success: true, data: { id: String(doc._id), periodStart: doc.periodStart, periodEnd: doc.periodEnd, items: doc.items, source: doc.source, createdAt: doc.createdAt } });
+}));
+
+router.get('/ai/usage', authenticate, asyncHandler(async (req: Request, res: Response) => {
+  const month = new Date().toISOString().slice(0, 7);
+  const [usage, clinic] = await Promise.all([
+    AiUsage.findOne({ clinicId: new Types.ObjectId(req.user!.clinicId), month }).lean(),
+    tenantContext.bypass(() => Clinic.findById(req.user!.clinicId).select('plan').lean()),
+  ]);
+  res.json({ success: true, data: { month, questions: usage?.questions || 0, limit: AI_LIMITS[clinic?.plan || 'trial'] ?? AI_LIMITS.trial, aiEnabled: Boolean(config.ANTHROPIC_API_KEY) } });
+}));
 
 export default router;

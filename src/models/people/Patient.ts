@@ -22,6 +22,10 @@ export interface IPatient extends Document {
   source: string | null;
   leadSource: string | null;
   utm: Utm;
+  /** Ad click identifiers captured with the lead, for attribution and the Meta Conversions API. */
+  clickIds: { fbclid: string | null; fbc: string | null; fbp: string | null; gclid: string | null };
+  /** Ad the lead came from, when known (Meta Lead Ads, or utm_* ids). */
+  adRef: { platform: string | null; campaignId: string | null; adSetId: string | null; adId: string | null };
   tags: string[];
   consent: Consent;
   /** Computed from appointments by the lifecycle service; do not set by hand. */
@@ -55,6 +59,8 @@ const schema = new Schema<IPatient>({
   utm: {
     source: { ...text }, medium: { ...text }, campaign: { ...text }, content: { ...text }, term: { ...text },
   },
+  clickIds: { fbclid: { ...text }, fbc: { ...text }, fbp: { ...text }, gclid: { ...text } },
+  adRef: { platform: { ...text }, campaignId: { ...text }, adSetId: { ...text }, adId: { ...text } },
   tags: { type: [String], default: [] },
   consent: {
     marketing: { type: Boolean, default: false },

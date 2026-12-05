@@ -15,6 +15,10 @@ export interface IClinic extends Document {
   deletedAt: Date | null;
   /** Days without an attended visit before a patient becomes "lapsed". */
   lapsedAfterDays: number;
+  /** Per-rule overrides for automated alerts: { [ruleKey]: { enabled, threshold } } (M4.3). */
+  alertRules: Record<string, { enabled?: boolean; threshold?: number }>;
+  /** Marketing integrations that send data out (M4.1). */
+  marketing: { capiEnabled: boolean };
   onboardingCompleted: boolean;
   onboardingStep: number;
   onboardingData: Record<string, any>;
@@ -43,6 +47,8 @@ const schema = new Schema<IClinic>({
   stripeSubscriptionId: { type: String, default: undefined },
   deletedAt: { type: Date, default: null },
   lapsedAfterDays: { type: Number, default: 180, min: 30, max: 1095 },
+  alertRules: { type: Schema.Types.Mixed, default: {} },
+  marketing: { capiEnabled: { type: Boolean, default: false } },
   onboardingCompleted: { type: Boolean, default: false },
   onboardingStep: { type: Number, default: 0 },
   onboardingData: { type: Schema.Types.Mixed, default: {} },

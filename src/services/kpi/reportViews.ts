@@ -1,5 +1,5 @@
 import { Types } from 'mongoose';
-import { Appointment, Clinic, Location, Patient, Payment, Provider, Treatment } from '../../models';
+import { AdSpend, Appointment, Clinic, Location, Patient, Payment, Provider, Treatment } from '../../models';
 import { tenantContext } from '../../tenancy';
 import type { DateRange } from '../../utils/dateRange';
 import { Errors } from '../../middleware/errorHandler';
@@ -23,7 +23,7 @@ export interface ReportView {
   heatmap?: Heatmap;
 }
 
-export const REPORT_VIEWS = ['executive', 'revenue', 'marketing', 'providers', 'treatments', 'equipment', 'heatmap', 'locations', 'clinics'] as const;
+export const REPORT_VIEWS = ['executive', 'revenue', 'marketing', 'campaigns', 'providers', 'treatments', 'equipment', 'heatmap', 'locations', 'clinics'] as const;
 export type ReportViewKey = (typeof REPORT_VIEWS)[number];
 
 const ATTENDED = ['showed', 'completed'];
@@ -239,9 +239,98 @@ async function marketing({ clinicId, range }: ViewContext): Promise<ReportView> 
       { label: 'Revenue from this cohort', value: total.revenue, unit: 'cents' },
     ],
     tables: [{
-      key: 'sources', title: 'By lead source', note: 'Everyone created in the period, followed to today: did they attend a visit and what have they paid. Ad cost, CPL and ROAS arrive with the Meta Ads connector.',
+      key: 'sources', title: 'By lead source', note: 'Everyone created in the period, followed to today: did they attend a visit and what have they paid. Ad cost, cost per lead and ROAS are on the Ad campaigns tab.',
       columns: [col('source', 'Lead source'), col('leads', 'New', 'count'), col('converted', 'Attended', 'count'), col('conversion', 'Conversion', 'percent'), col('revenue', 'Revenue', 'cents'), col('revenuePerLead', 'Revenue / lead', 'cents')],
       rows,
+    }],
+  };
+}
+
+export interface CampaignTotals { spendCents: number; leads: number; booked: number; patients: number; revenueCents: number }
+/** Pure: the standard paid-acquisition ratios. null when the input needed is zero. */
+export function acquisitionMetrics(t: CampaignTotals) {
+  const div = (a: number, b: number) => (b > 0 ? Math.round(a / b) : null);
+  const cac = div(t.spendCents, t.patients);
+  const ltv = div(t.revenueCents, t.patients);
+  return {
+    cpl: div(t.spendCents, t.leads),
+    costPerBooking: div(t.spendCents, t.booked),
+    cac,
+    roas: t.spendCents > 0 ? Math.round((t.revenueCents / t.spendCents) * 100) / 100 : null,
+    ltvToCac: cac && ltv !== null ? Math.round((ltv / cac) * 10) / 10 : null,
+  };
+}
+
+const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
+
+/**
+ * Paid acquisition by campaign (M4.1). A lead belongs to a campaign when its Meta campaign id (Lead Ads, or utm_id)
+ * or its utm_campaign matches the campaign's id or name. Leads are people created in the period; each is followed
+ * to today (booked a visit, became a patient, what they have paid).
+ */
+async function campaigns({ clinicId, range }: ViewContext): Promise<ReportView> {
+  const id = oid(clinicId);
+  const startDay = range.start.toISOString().slice(0, 10), endDay = range.end.toISOString().slice(0, 10);
+  const [spend, cohort] = await Promise.all([
+    AdSpend.aggregate([
+      { $match: { clinicId: id, date: { $gte: startDay, $lte: endDay } } },
+      { $group: { _id: { platform: '$platform', campaignId: '$campaignId', campaignName: '$campaignName' }, spendCents: { $sum: '$spendCents' }, impressions: { $sum: '$impressions' }, clicks: { $sum: '$clicks' }, platformLeads: { $sum: '$platformLeads' } } },
+    ]),
+    Patient.find({ clinicId: id, deletedAt: null, mergedIntoId: null, createdAt: { $gte: range.start, $lte: range.end } }).select('utm adRef leadSource').lean(),
+  ]);
+  const ids = cohort.map(p => p._id);
+  const [booked, attended, paid] = ids.length ? await Promise.all([
+    Appointment.distinct('patientId', { clinicId: id, deletedAt: null, patientId: { $in: ids }, status: { $ne: 'rescheduled' } }),
+    Appointment.distinct('patientId', { clinicId: id, deletedAt: null, patientId: { $in: ids }, status: { $in: ATTENDED } } as Record<string, unknown>),
+    Payment.aggregate([{ $match: { clinicId: id, patientId: { $in: ids }, status: 'succeeded' } }, { $group: { _id: '$patientId', cents: { $sum: '$amountCents' } } }]),
+  ]) : [[], [], []];
+  const bookedSet = new Set((booked as unknown[]).map(String)), attendedSet = new Set((attended as unknown[]).map(String));
+  const paidBy = new Map((paid as Array<{ _id: unknown; cents: number }>).map(p => [String(p._id), p.cents]));
+
+  type Row = { platform: string; campaign: string; campaignId: string | null; spendCents: number; impressions: number; clicks: number; platformLeads: number; leads: number; booked: number; patients: number; revenueCents: number };
+  const rows = new Map<string, Row>();
+  const byId = new Map<string, string>(), byName = new Map<string, string>();
+  for (const s of spend) {
+    const key = `${s._id.platform}|${s._id.campaignId || norm(s._id.campaignName)}`;
+    const r = rows.get(key) || { platform: s._id.platform, campaign: s._id.campaignName || s._id.campaignId || 'Unnamed campaign', campaignId: s._id.campaignId || null, spendCents: 0, impressions: 0, clicks: 0, platformLeads: 0, leads: 0, booked: 0, patients: 0, revenueCents: 0 };
+    r.spendCents += s.spendCents; r.impressions += s.impressions; r.clicks += s.clicks; r.platformLeads += s.platformLeads;
+    rows.set(key, r);
+    if (s._id.campaignId) byId.set(String(s._id.campaignId), key);
+    if (s._id.campaignName) byName.set(norm(s._id.campaignName), key);
+  }
+  let unattributedPaid = 0;
+  for (const p of cohort) {
+    const cId = p.adRef?.campaignId ? String(p.adRef.campaignId) : null;
+    const cName = norm(p.utm?.campaign);
+    let key = (cId && byId.get(cId)) || (cName && byName.get(cName)) || null;
+    if (!key && (cId || cName)) {
+      // A tagged lead whose campaign had no spend in the period (organic boost, or spend not imported yet).
+      key = `tagged|${cId || cName}`;
+      if (!rows.has(key)) rows.set(key, { platform: p.adRef?.platform || p.utm?.source || 'other', campaign: p.utm?.campaign || cId || 'Unknown', campaignId: cId, spendCents: 0, impressions: 0, clicks: 0, platformLeads: 0, leads: 0, booked: 0, patients: 0, revenueCents: 0 });
+    }
+    if (!key) { if (paidBy.get(String(p._id))) unattributedPaid += 1; continue; }
+    const r = rows.get(key)!;
+    r.leads += 1;
+    if (bookedSet.has(String(p._id))) r.booked += 1;
+    if (attendedSet.has(String(p._id))) r.patients += 1;
+    r.revenueCents += paidBy.get(String(p._id)) || 0;
+  }
+  const list = [...rows.values()].sort((a, b) => b.spendCents - a.spendCents || b.revenueCents - a.revenueCents);
+  const total = list.reduce((t, r) => ({ spendCents: t.spendCents + r.spendCents, leads: t.leads + r.leads, booked: t.booked + r.booked, patients: t.patients + r.patients, revenueCents: t.revenueCents + r.revenueCents }), { spendCents: 0, leads: 0, booked: 0, patients: 0, revenueCents: 0 });
+  const tm = acquisitionMetrics(total);
+  return {
+    view: 'campaigns', title: 'Ad campaigns', range: iso(range),
+    summary: [
+      { label: 'Ad spend', value: total.spendCents, unit: 'cents' },
+      { label: 'Cost per lead', value: tm.cpl, unit: 'cents' },
+      { label: 'Cost to acquire a patient', value: tm.cac, unit: 'cents' },
+      { label: 'Return on ad spend', value: tm.roas, unit: 'number' },
+    ],
+    tables: [{
+      key: 'campaigns', title: 'By campaign',
+      note: `Leads are matched to campaigns by Meta campaign id or utm_campaign. ROAS = revenue from those patients ÷ spend (2.5 = $2.50 back per $1). ${unattributedPaid ? `${unattributedPaid} paying new patient(s) had no campaign tag.` : ''}`.trim(),
+      columns: [col('campaign', 'Campaign'), col('platform', 'Platform'), col('spend', 'Spend', 'cents'), col('clicks', 'Clicks', 'count'), col('leads', 'Leads', 'count'), col('cpl', 'Cost / lead', 'cents'), col('booked', 'Booked', 'count'), col('costPerBooking', 'Cost / booking', 'cents'), col('patients', 'Patients', 'count'), col('cac', 'CAC', 'cents'), col('revenue', 'Revenue', 'cents'), col('roas', 'ROAS', 'number'), col('ltvToCac', 'LTV : CAC', 'number')],
+      rows: list.map(r => { const m = acquisitionMetrics(r); return { campaign: r.campaign, platform: r.platform, spend: r.spendCents, clicks: r.clicks, leads: r.leads, cpl: m.cpl, booked: r.booked, costPerBooking: m.costPerBooking, patients: r.patients, cac: m.cac, revenue: r.revenueCents, roas: m.roas, ltvToCac: m.ltvToCac }; }),
     }],
   };
 }
@@ -336,7 +425,7 @@ async function clinics({ range, agencyId }: ViewContext): Promise<ReportView> {
 }
 
 const BUILDERS: Record<ReportViewKey, (ctx: ViewContext) => Promise<ReportView>> = {
-  executive, revenue, marketing, providers: providersView, treatments: treatmentsView, equipment, heatmap, locations, clinics,
+  executive, revenue, marketing, campaigns, providers: providersView, treatments: treatmentsView, equipment, heatmap, locations, clinics,
 };
 
 export function buildReportView(view: ReportViewKey, ctx: ViewContext): Promise<ReportView> {

@@ -1,3 +1,4 @@
+import { markFirstContact } from '../services/leads/leadService';
 import { Router, Request } from 'express';
 import { Types } from 'mongoose';
 import { authenticate, requirePermission } from '../middleware/auth';
@@ -140,6 +141,8 @@ router.post('/:id/activities', authenticate, asyncHandler(async (req: Request, r
   const occurredAt = req.body.occurredAt ? new Date(req.body.occurredAt) : new Date();
   if (isNaN(+occurredAt)) throw Errors.BadRequest('Invalid date');
   const row = await PatientActivity.create({ clinicId: req.user!.clinicId, patientId: patient._id, kind: kind as any, direction: req.body.direction || null, subject: req.body.subject || null, body, authorUserId: req.user!.id, occurredAt });
+  // An outbound call/message stops the speed-to-lead clock on the patient's open leads.
+  if (req.body.direction === 'outbound' && kind !== 'note') await markFirstContact(req.user!.clinicId, patient._id, occurredAt);
   res.status(201).json({ success: true, data: { ...row.toObject(), id: row._id } });
 }));
 

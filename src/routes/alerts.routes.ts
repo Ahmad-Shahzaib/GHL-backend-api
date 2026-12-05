@@ -4,6 +4,11 @@ import { Alert } from '../models/Alert';
 import { Appointment } from '../models';
 import { asyncHandler, Errors } from '../middleware/errorHandler';
 import { getDateRange } from '../utils/dateRange';
+import { Clinic, User } from '../models';
+import { requirePermission } from '../middleware/auth';
+import { RULES, ruleSettings, runRulesForClinic, RULE_BY_KEY } from '../services/alerts/alertRules';
+import { auditLog } from '../services/auditService';
+import { tenantContext } from '../tenancy';
 
 const router = Router();
 
@@ -35,6 +40,9 @@ router.get('/', asyncHandler(async (req: Request, res: Response) => {
   if (req.query.alertType) {
     match.alert_type = String(req.query.alertType);
   }
+  if (req.query.rule) match.rule_key = String(req.query.rule);
+  if (req.query.assignee === 'me') match.assignee_user_id = new Types.ObjectId(req.user!.id);
+  else if (req.query.assignee && Types.ObjectId.isValid(String(req.query.assignee))) match.assignee_user_id = new Types.ObjectId(String(req.query.assignee));
 
   const [result] = await Alert.aggregate([
     { $match: match },
@@ -74,6 +82,59 @@ router.get('/', asyncHandler(async (req: Request, res: Response) => {
       },
     },
   });
+}));
+
+/** Automated rules (M4.3): definitions with this clinic's settings. */
+router.get('/rules', asyncHandler(async (req: Request, res: Response) => {
+  const clinic = await tenantContext.bypass(() => Clinic.findById(getClinicId(req)).select('alertRules').lean());
+  const settings = ruleSettings(clinic?.alertRules);
+  const open = await Alert.aggregate([{ $match: { clinicId: getClinicId(req), is_resolved: false, rule_key: { $ne: null } } }, { $group: { _id: '$rule_key', n: { $sum: 1 } } }]);
+  const openBy = new Map(open.map(o => [o._id, o.n]));
+  res.json({ success: true, data: RULES.map(r => ({ ...r, ...settings[r.key], defaultThreshold: r.threshold, open: openBy.get(r.key) || 0 })) });
+}));
+
+router.put('/rules', requirePermission('settings'), asyncHandler(async (req: Request, res: Response) => {
+  const clinic = await tenantContext.bypass(() => Clinic.findById(getClinicId(req)));
+  if (!clinic) throw Errors.NotFound('Clinic not found');
+  const before = { ...(clinic.alertRules || {}) };
+  const next: Record<string, { enabled?: boolean; threshold?: number }> = { ...(clinic.alertRules || {}) };
+  for (const [key, value] of Object.entries((req.body?.rules || {}) as Record<string, { enabled?: unknown; threshold?: unknown }>)) {
+    const rule = RULE_BY_KEY.get(key);
+    if (!rule) throw Errors.BadRequest(`Unknown rule: ${key}`);
+    const entry = { ...(next[key] || {}) };
+    if (value.enabled !== undefined) entry.enabled = Boolean(value.enabled);
+    if (value.threshold !== undefined) {
+      const t = Number(value.threshold);
+      if (!Number.isInteger(t) || t < rule.min || t > rule.max) throw Errors.BadRequest(`${rule.label}: threshold must be a whole number from ${rule.min} to ${rule.max} ${rule.thresholdUnit}`);
+      entry.threshold = t;
+    }
+    next[key] = entry;
+  }
+  clinic.alertRules = next;
+  clinic.markModified('alertRules');
+  await tenantContext.bypass(() => clinic.save());
+  await auditLog(req, 'alert_rules.update', 'Clinic', clinic._id, before, next);
+  res.json({ success: true, data: ruleSettings(next) });
+}));
+
+/** Evaluate the rules now instead of waiting for the next 5-minute run. */
+router.post('/rules/run', asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await runRulesForClinic(req.user!.clinicId) });
+}));
+
+/** Give an alert to someone (they get a notification). */
+router.put('/:id/assign', asyncHandler(async (req: Request, res: Response) => {
+  const raw = req.body?.userId;
+  const uid = raw ? (Types.ObjectId.isValid(String(raw)) ? new Types.ObjectId(String(raw)) : null) : null;
+  if (raw && !uid) throw Errors.BadRequest('Invalid user');
+  if (uid && !(await tenantContext.bypass(() => User.exists({ _id: uid, clinicId: getClinicId(req), isActive: true })))) throw Errors.BadRequest('That user is not active in this clinic');
+  const data = await Alert.findOneAndUpdate({ _id: req.params.id, clinicId: getClinicId(req) }, { $set: { assignee_user_id: uid } }, { returnDocument: 'after' }).lean();
+  if (!data) throw Errors.NotFound('Alert not found');
+  if (uid && String(uid) !== req.user!.id) {
+    const { notifyLater } = await import('../services/notifications/notify');
+    notifyLater({ clinicId: req.user!.clinicId, kind: 'alert.assigned', severity: data.severity, userIds: [uid], email: data.severity === 'critical', title: `Assigned to you: ${data.title}`, body: data.description || '', link: data.link || '/dashboard/alerts' });
+  }
+  res.json({ success: true, data: { ...data, id: String(data._id) } });
 }));
 
 /**
@@ -247,7 +308,7 @@ router.put('/:id/resolve', asyncHandler(async (req: Request, res: Response) => {
   const clinicId = getClinicId(req);
   const data = await Alert.findOneAndUpdate(
     { _id: req.params.id, clinicId },
-    { is_resolved: true, resolved_at: new Date() },
+    { is_resolved: true, resolved_at: new Date(), resolved_by: 'user' },
     { new: true }
   ).lean();
   if (!data) throw Errors.NotFound('Alert not found');

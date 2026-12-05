@@ -22,6 +22,7 @@ export interface IUser extends Document {
   status: 'pending' | 'active';
   isActive: boolean;
   role: 'owner' | 'agency_admin' | 'manager' | 'front_desk' | 'provider' | 'viewer' | 'staff' | 'superadmin';
+  notificationPrefs?: { emailAlerts: boolean; digest: 'off' | 'weekly' | 'monthly'; lastDigestAt: Date | null };
   permissions?: string[];
   stripeCustomerId: string | null;
   stripeSubscriptionId: string | null;
@@ -76,6 +77,11 @@ const UserSchema = new Schema<IUser>(
     lastLogin:               { type: Date, default: null },
     role:                   { type: String, enum: ['owner', 'agency_admin', 'manager', 'front_desk', 'provider', 'viewer', 'staff', 'superadmin'], default: 'staff' },
     permissions:            { type: [String], default: undefined },
+    notificationPrefs:      {
+      emailAlerts: { type: Boolean, default: true },
+      digest:      { type: String, enum: ['off', 'weekly', 'monthly'], default: 'weekly' },
+      lastDigestAt:{ type: Date, default: null },
+    },
   },
   { timestamps: true }
 );

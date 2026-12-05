@@ -36,11 +36,22 @@ const envSchema = z.object({
   STRIPE_DEFAULT_TAX_CODE: z.string().default('txcd_10103000'),
 
   // Email
-  SMTP_HOST:  z.string().min(1),
+  // SMTP is optional when RESEND_API_KEY is set (or when email should only be logged).
+  SMTP_HOST:  z.string().optional(),
   SMTP_PORT:  z.coerce.number().default(587),
-  SMTP_USER:  z.string().email(),
-  SMTP_PASS:  z.string().min(1),
+  SMTP_USER:  z.string().optional(),
+  SMTP_PASS:  z.string().optional(),
   EMAIL_FROM: z.string().min(1),
+  /** When set, email goes through Resend's HTTP API instead of SMTP. */
+  RESEND_API_KEY: z.string().optional(),
+
+  // AI (Ask AI, weekly insights). Without a key the deterministic fallback answers.
+  ANTHROPIC_API_KEY: z.string().optional(),
+  AI_MODEL: z.string().default('claude-opus-5-5'),
+
+  // Meta (Lead Ads webhooks). Ads and Conversions API use per-clinic tokens stored on the integration.
+  META_APP_SECRET: z.string().optional(),
+  META_VERIFY_TOKEN: z.string().optional(),
 
   // Frontend
   FRONTEND_URL: z.string().url().default('http://localhost:5173'),

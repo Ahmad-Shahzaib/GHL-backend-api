@@ -3,6 +3,7 @@ import { Model, Types } from 'mongoose';
 import { Appointment, Patient, Payment, Provider } from '../../models';
 import { Treatment } from '../../models/Treatment';
 import { ImportType, optionalColumns, templates } from './definitions';
+import { AdSpend } from '../../models/marketing/AdSpend';
 import { parseBool, readPatientInput } from '../patientInput';
 import { toCents } from '../../utils/money';
 import { parseCsv } from './parser';
@@ -60,6 +61,23 @@ async function importRow(type: ImportType, clinicId: Types.ObjectId, row: Record
     const filter = row.external_id ? { clinicId, externalRefs: { $elemMatch: { source: 'csv', externalId: row.external_id } } } : { clinicId, patientId, treatmentId: treatment._id, startsAt };
     const result = await Appointment.updateOne(filter, { $setOnInsert: { clinicId, externalRefs: externalRef(row.external_id), patientId, providerId, treatmentId: treatment._id, startsAt, endsAt, status: row.status, type: apptType, priceCents: cents(row.price, 'price') } }, { upsert: true });
     return result.upsertedCount === 1;
+  }
+  if (type === 'ad_spend') {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date)) throw new Error('date must be YYYY-MM-DD');
+    const platform = enumValue(row.platform.toLowerCase(), ['meta','google','tiktok','other'], 'platform') as 'meta';
+    const count = (v: string, f: string) => { if (!v) return 0; const n = Number(v.replace(/,/g, '')); if (!Number.isInteger(n) || n < 0) throw new Error(`${f} must be a whole number`); return n; };
+    const key = { clinicId, platform, date: row.date, campaignId: row.campaign_id || null, campaignName: row.campaign_name, adSetId: null, adId: row.ad_name ? `name:${row.ad_name}` : null };
+    const update = { $set: { spendCents: cents(row.spend, 'spend'), impressions: count(row.impressions, 'impressions'), clicks: count(row.clicks, 'clicks'), platformLeads: count(row.leads, 'leads'), adSetName: row.ad_set_name || null, adName: row.ad_name || null, currency: (row.currency || 'USD').toUpperCase(), source: 'csv' as const } };
+    try {
+      // Spend is a figure that gets corrected: re-uploading a day replaces it (counted as imported, not as a duplicate).
+      await AdSpend.updateOne(key, update, { upsert: true });
+      return true;
+    } catch (error) {
+      // Two rows for the same day and campaign in one batch race to insert: the loser updates instead.
+      if ((error as { code?: number }).code !== 11000) throw error;
+      await AdSpend.updateOne(key, update);
+      return true;
+    }
   }
   enumValue(row.method, ['card','cash','bank_transfer','financing','other'], 'method'); enumValue(row.status, ['pending','succeeded','failed','refunded','partially_refunded'], 'status');
   const patientId = await ref(Patient, clinicId, row.patient_external_id); const appointmentId = row.appointment_external_id ? await ref(Appointment, clinicId, row.appointment_external_id) : null;
