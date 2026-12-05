@@ -1,3 +1,4 @@
+import { centsRange, dateRange, listMeta, objectIdParam, oneOf, parseList, searchFilter } from '../utils/listQuery';
 import { toCents, readMoneyInput } from '../utils/money';
 import { getConsultConversion } from '../services/conversionService';
 import { Router, Request, Response } from 'express';
@@ -57,15 +58,35 @@ router.get(
       };
     }
 
-    const limit = Math.min(Number(req.query.limit) || 200, 500);
-    const rows = await Appointment.find(filter)
-      .populate('patientId', 'firstName lastName name email phone')
-      .populate('providerId', 'displayName name firstName lastName email')
-      .populate('treatmentId', 'name price duration_minutes durationMinutes category')
-      .populate('roomId', 'name')
-      .sort({ startsAt: -1 })
-      .limit(limit)
-      .lean();
+    // Table filters (all optional). The calendar keeps calling with a date range only.
+    const status = oneOf(req.query.status, ['booked', 'confirmed', 'showed', 'completed', 'cancelled', 'no_show', 'rescheduled'], 'status');
+    if (status) filter.status = { $in: status };
+    const type = oneOf(req.query.type, ['consult', 'treatment'], 'type'); if (type) filter.type = { $in: type };
+    for (const [param, field] of [['providerId', 'providerId'], ['treatmentId', 'treatmentId'], ['roomId', 'roomId'], ['patientId', 'patientId']] as const) {
+      const id = objectIdParam(req.query[param], param); if (id) filter[field] = id;
+    }
+    const price = centsRange(req.query.minPrice, req.query.maxPrice); if (price) filter.priceCents = price;
+    if (!filter.startsAt && (req.query.from || req.query.to)) filter.startsAt = dateRange(req.query.from, req.query.to);
+    const search = searchFilter(req.query.q, ['firstName', 'lastName', 'email', 'phone']);
+    if (search) {
+      const ids = (await Patient.find({ deletedAt: null, ...search }).select('_id').limit(500).lean()).map(p => p._id);
+      filter.patientId = filter.patientId || { $in: ids };
+    }
+    const paged = req.query.page !== undefined;
+    const list = parseList(req, { sortable: { startsAt: 'startsAt', price: 'priceCents', createdAt: 'createdAt' }, defaultSort: '-startsAt', defaultLimit: paged ? 25 : 200, maxLimit: 500 });
+    const [rows, total] = await Promise.all([
+      Appointment.find(filter)
+        .select('-externalRefs')
+        .populate('patientId', 'firstName lastName email phone')
+        .populate('providerId', 'displayName email')
+        .populate('treatmentId', 'name price durationMinutes category')
+        .populate('roomId', 'name')
+        .sort(list.sort)
+        .skip(paged ? list.skip : 0)
+        .limit(list.limit)
+        .lean(),
+      paged ? Appointment.countDocuments(filter) : Promise.resolve(0),
+    ]);
 
     const mapped = rows.map((r: any) => {
       const patient = typeof r.patientId === 'object' && r.patientId ? r.patientId : null;
@@ -97,13 +118,8 @@ router.get(
       };
     });
 
-    res.json({
-      success: true,
-      data: mapped,
-      events: mapped,
-      appointments: mapped,
-      meta: { total: mapped.length },
-    });
+    // One copy of the rows (the response used to repeat them under three keys).
+    res.json({ success: true, data: mapped, meta: paged ? listMeta(total, list) : { total: mapped.length } });
   })
 );
 

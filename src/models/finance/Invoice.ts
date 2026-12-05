@@ -96,6 +96,7 @@ const schema = new Schema<IInvoice>({
 schema.index({ clinicId: 1, number: 1 }, { unique: true });
 schema.index({ clinicId: 1, patientId: 1, createdAt: -1 });
 schema.index({ clinicId: 1, status: 1, dueAt: 1 });
+schema.index({ clinicId: 1, createdAt: -1 }); // invoice table default sort
 schema.index({ clinicId: 1, membershipId: 1, issuedAt: 1 });
 schema.plugin(tenantPlugin);
 export const Invoice = mongoose.model<IInvoice>('Invoice', schema);

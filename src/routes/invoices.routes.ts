@@ -1,3 +1,4 @@
+import { centsRange, dateRange, escapeRegex, listMeta, objectIdParam, oneOf, parseList, searchFilter } from '../utils/listQuery';
 import { Router, Request } from 'express';
 import { Types } from 'mongoose';
 import { asyncHandler, Errors } from '../middleware/errorHandler';
@@ -26,17 +27,27 @@ const load = async (id: string) => {
 const present = (i: any) => ({ ...(i.toObject ? i.toObject() : i), id: String(i._id) });
 
 router.get('/', asyncHandler(async (req: Request, res) => {
-  const page = Math.max(1, Number(req.query.page) || 1), limit = Math.min(Number(req.query.limit) || 25, 200);
+  const list = parseList(req, { sortable: { createdAt: 'createdAt', dueAt: 'dueAt', total: 'totalCents', balance: 'balanceCents', number: 'number' }, defaultSort: '-createdAt', defaultLimit: 25, maxLimit: 200 });
   const filter: Record<string, any> = {};
-  if (req.query.status) filter.status = String(req.query.status);
-  if (req.query.patientId) { if (!Types.ObjectId.isValid(String(req.query.patientId))) throw Errors.BadRequest('Invalid patientId'); filter.patientId = new Types.ObjectId(String(req.query.patientId)); }
-  if (req.query.q) filter.number = { $regex: String(req.query.q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
+  const status = oneOf(req.query.status, ['draft', 'open', 'partially_paid', 'paid', 'refunded', 'void'], 'status'); if (status) filter.status = { $in: status };
+  const patientId = objectIdParam(req.query.patientId, 'patientId'); if (patientId) filter.patientId = patientId;
   if (req.query.overdue === 'true') { filter.status = { $in: ['open', 'partially_paid'] }; filter.dueAt = { $lt: new Date() }; }
-  const [rows, total] = await Promise.all([
-    Invoice.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).populate('patientId', 'firstName lastName email').lean(),
+  const created = dateRange(req.query.from, req.query.to); if (created) filter.createdAt = created;
+  const total = centsRange(req.query.minTotal, req.query.maxTotal); if (total) filter.totalCents = total;
+  if (req.query.financing === 'true') filter['financing.provider'] = { $ne: null };
+  const text = String(req.query.q || '').trim();
+  if (text) {
+    // Invoice number, or the patient's name / email.
+    const byPatient = searchFilter(text, ['firstName', 'lastName', 'email']);
+    const ids = (await Patient.find({ deletedAt: null, ...byPatient }).select('_id').limit(500).lean()).map(p => p._id);
+    filter.$or = [{ number: { $regex: escapeRegex(text), $options: 'i' } }, { patientId: { $in: ids } }];
+  }
+  const [rows, count] = await Promise.all([
+    // The list never needs line items: the detail view loads them.
+    Invoice.find(filter).sort(list.sort).skip(list.skip).limit(list.limit).select('-lineItems -notes').populate('patientId', 'firstName lastName email').lean(),
     Invoice.countDocuments(filter),
   ]);
-  res.json({ success: true, data: rows.map(r => ({ ...r, id: String(r._id) })), meta: { page, limit, total } });
+  res.json({ success: true, data: rows.map(r => ({ ...r, id: String(r._id) })), meta: listMeta(count, list) });
 }));
 
 /** Money still owed, and how much of it is overdue. */

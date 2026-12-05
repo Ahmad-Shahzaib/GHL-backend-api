@@ -1,3 +1,4 @@
+import { searchFilter } from '../utils/listQuery';
 import { enforceLimit } from '../services/billing/billingService';
 import { Router, Request } from 'express';
 import bcrypt from 'bcryptjs';
@@ -35,8 +36,13 @@ router.get('/meta', asyncHandler(async (_req, res) => {
 }));
 
 router.get('/', asyncHandler(async (req, res) => {
-  const users = await User.find({ clinicId: req.user!.clinicId }).select('-passwordHash').sort({ createdAt: 1 });
-  res.json({ success: true, data: users.map(present) });
+  const filter: Record<string, unknown> = { clinicId: req.user!.clinicId };
+  const search = searchFilter(req.query.q, ['fullName', 'email']); if (search) Object.assign(filter, search);
+  if (req.query.role) filter.role = { $in: String(req.query.role).split(',') };
+  if (req.query.status === 'active') filter.isActive = true;
+  if (req.query.status === 'inactive') filter.isActive = false;
+  const users = await User.find(filter).select('-passwordHash').sort({ createdAt: 1 });
+  res.json({ success: true, data: users.map(present), meta: { total: users.length } });
 }));
 
 router.get('/me/details', asyncHandler(async (req, res) => {

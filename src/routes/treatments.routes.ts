@@ -1,3 +1,4 @@
+import { centsRange, parseList, searchFilter } from '../utils/listQuery';
 import { toCents } from '../utils/money';
 import { Router, Request, Response } from 'express';
 import { authenticate } from '../middleware/auth';
@@ -59,15 +60,16 @@ router.get('/search', authenticate, asyncHandler(async (req: Request, res: Respo
 
 // GET all treatments
 router.get('/', authenticate, asyncHandler(async (req: Request, res: Response) => {
-  const category   = req.query.category as string | undefined;
-  const page       = parseInt(req.query.page  as string) || 1;
-  const limit      = Math.min(parseInt(req.query.limit as string) || 100, 500);
-
-  const filter: any = { isActive: true };
-  if (category) filter.category = category;
+  const list = parseList(req, { sortable: { name: 'name', price: 'price', duration: 'duration_minutes', rph: 'revenue_per_hour', createdAt: 'createdAt' }, defaultSort: 'name', defaultLimit: 100, maxLimit: 500 });
+  const page = list.page, limit = list.limit;
+  // Active only unless the table asks for inactive or all.
+  const filter: any = req.query.status === 'all' ? {} : req.query.status === 'inactive' ? { isActive: false } : { isActive: true };
+  if (req.query.category) filter.category = { $in: String(req.query.category).split(',') };
+  const search = searchFilter(req.query.q, ['name', 'category']); if (search) Object.assign(filter, search);
+  const price = centsRange(req.query.minPrice, req.query.maxPrice); if (price) filter.price = { ...(price.$gte !== undefined ? { $gte: price.$gte / 100 } : {}), ...(price.$lte !== undefined ? { $lte: price.$lte / 100 } : {}) };
 
   const [treatments, total] = await Promise.all([
-    Treatment.find(filter).skip((page - 1) * limit).limit(limit).lean().then(rows => rows.map(withMargin)),
+    Treatment.find(filter).sort(list.sort).skip(list.skip).limit(limit).lean().then(rows => rows.map(withMargin)),
     Treatment.countDocuments(filter),
   ]);
 

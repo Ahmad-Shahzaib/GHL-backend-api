@@ -89,6 +89,9 @@ schema.pre('save', function () {
 schema.index({ clinicId: 1, lifecycleStage: 1 });
 schema.index({ clinicId: 1, tags: 1 });
 schema.index({ clinicId: 1, leadSource: 1 });
+// Patient table sorts (newest, last visit, most visits).
+schema.index({ clinicId: 1, createdAt: -1 });
+schema.index({ clinicId: 1, lastVisitAt: -1 });
 schema.index({ clinicId: 1, 'externalRefs.source': 1, 'externalRefs.externalId': 1 });
 schema.plugin(tenantPlugin);
 export const Patient = mongoose.model<IPatient>('Patient', schema);

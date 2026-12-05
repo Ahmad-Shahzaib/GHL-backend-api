@@ -1,4 +1,5 @@
 import { markFirstContact } from '../services/leads/leadService';
+import { dateRange, listMeta, oneOf, parseList, searchFilter } from '../utils/listQuery';
 import { Router, Request } from 'express';
 import { Types } from 'mongoose';
 import { authenticate, requirePermission } from '../middleware/auth';
@@ -16,23 +17,31 @@ const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$
 const present = (row: any) => ({ ...row, id: String(row._id) });
 // ── Lists, search, stats ─────────────────────────────────────────────────────────────────
 router.get('/', authenticate, asyncHandler(async (req, res) => {
-  const page = Math.max(1, Number(req.query.page) || 1);
-  const limit = Math.min(Number(req.query.limit) || 20, 500);
-  const query = String(req.query.query || '').trim();
-  const filter: Record<string, any> = { deletedAt: null };
-  if (query) { const p = new RegExp(escapeRegex(query), 'i'); filter.$or = [{ firstName: p }, { lastName: p }, { email: p }, { phone: p }]; }
+  // `limit` up to 500 is still accepted for older callers; the table pages 25 at a time.
+  const list = parseList(req, { sortable: { name: 'lastName', createdAt: 'createdAt', lastVisitAt: 'lastVisitAt', visitCount: 'visitCount' }, defaultSort: 'name', defaultLimit: 20, maxLimit: 500 });
+  const filter: Record<string, any> = { deletedAt: null, mergedIntoId: null };
+  const search = searchFilter(req.query.q ?? req.query.query, ['firstName', 'lastName', 'email', 'phone']);
+  if (search) Object.assign(filter, search);
   if (req.query.stage) {
-    if (!(LIFECYCLE_STAGES as readonly string[]).includes(String(req.query.stage))) throw Errors.BadRequest('Unknown lifecycle stage');
-    filter.lifecycleStage = String(req.query.stage);
+    const stages = oneOf(req.query.stage, LIFECYCLE_STAGES, 'lifecycle stage');
+    filter.lifecycleStage = { $in: stages };
   }
   if (req.query.tag) filter.tags = String(req.query.tag).toLowerCase();
-  if (req.query.leadSource) filter.leadSource = String(req.query.leadSource);
-  if (req.query.consent) filter[`consent.${String(req.query.consent)}`] = true;
+  if (req.query.leadSource) filter.$and = [...(filter.$and || []), { $or: [{ leadSource: String(req.query.leadSource) }, { leadSource: null, source: String(req.query.leadSource) }] }];
+  if (req.query.consent) filter[`consent.${oneOf(req.query.consent, ['marketing', 'sms', 'email'], 'consent')![0]}`] = true;
+  const created = dateRange(req.query.from, req.query.to);
+  if (created) filter.createdAt = created;
+  const lastVisit = dateRange(req.query.lastVisitFrom, req.query.lastVisitTo);
+  if (lastVisit) filter.lastVisitAt = lastVisit;
+  if (req.query.minVisits !== undefined && req.query.minVisits !== '') filter.visitCount = { $gte: Math.max(0, Number(req.query.minVisits) || 0) };
+  if (req.query.contact === 'email') filter.email = { $nin: [null, ''] };
+  if (req.query.contact === 'phone') filter.phone = { $nin: [null, ''] };
+  if (req.query.contact === 'none') filter.$and = [...(filter.$and || []), { $or: [{ email: null }, { email: '' }] }, { $or: [{ phone: null }, { phone: '' }] }];
   const [rows, total] = await Promise.all([
-    Patient.find(filter).sort({ lastName: 1, firstName: 1 }).skip((page - 1) * limit).limit(limit).lean(),
+    Patient.find(filter).sort(list.sort).skip(list.skip).limit(list.limit).select('-externalRefs -notes').lean(),
     Patient.countDocuments(filter),
   ]);
-  res.json({ success: true, data: rows.map(present), meta: { page, limit, total } });
+  res.json({ success: true, data: rows.map(present), meta: listMeta(total, list) });
 }));
 
 router.get('/search', authenticate, asyncHandler(async (req, res) => {

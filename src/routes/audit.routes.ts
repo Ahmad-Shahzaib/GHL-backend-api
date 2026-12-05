@@ -16,6 +16,8 @@ router.get('/', asyncHandler(async (req: Request, res) => {
   const filter: Record<string, unknown> = {};
   if (q.action) filter.action = { $regex: `^${escapeRegex(String(q.action))}` };
   if (q.entityType) filter.entityType = String(q.entityType);
+  // Who did it: matches the actor's email recorded with each event.
+  if (q.actor) filter['metadata.actorEmail'] = { $regex: escapeRegex(String(q.actor).trim().slice(0, 100)), $options: 'i' };
   for (const key of ['actorUserId', 'entityId'] as const) {
     if (!q[key]) continue;
     if (!Types.ObjectId.isValid(String(q[key]))) throw Errors.BadRequest(`Invalid ${key}`);
@@ -36,6 +38,7 @@ router.get('/', asyncHandler(async (req: Request, res) => {
     // distinct() is not covered by the tenant plugin, so scope it explicitly.
     AuditEvent.distinct('action', { clinicId: new Types.ObjectId(req.user!.clinicId) }),
   ]);
+  const entityTypes = await AuditEvent.distinct('entityType', { clinicId: new Types.ObjectId(req.user!.clinicId) });
 
   res.json({
     success: true,
@@ -51,7 +54,7 @@ router.get('/', asyncHandler(async (req: Request, res) => {
         after: (e.metadata as any)?.after ?? null,
         ip: (e.metadata as any)?.ip || null,
       })),
-      meta: { total, page, limit, pages: Math.max(1, Math.ceil(total / limit)), actions: actions.sort() },
+      meta: { total, page, limit, pages: Math.max(1, Math.ceil(total / limit)), actions: actions.sort(), entityTypes: entityTypes.sort() },
     },
   });
 }));

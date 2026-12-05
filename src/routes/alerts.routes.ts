@@ -1,3 +1,4 @@
+import { searchFilter } from '../utils/listQuery';
 import { Router, Request, Response } from 'express';
 import { Types } from 'mongoose';
 import { Alert } from '../models/Alert';
@@ -41,6 +42,7 @@ router.get('/', asyncHandler(async (req: Request, res: Response) => {
     match.alert_type = String(req.query.alertType);
   }
   if (req.query.rule) match.rule_key = String(req.query.rule);
+  const search = searchFilter(req.query.q, ['title', 'description', 'affected_resource']); if (search) Object.assign(match, search);
   if (req.query.assignee === 'me') match.assignee_user_id = new Types.ObjectId(req.user!.id);
   else if (req.query.assignee && Types.ObjectId.isValid(String(req.query.assignee))) match.assignee_user_id = new Types.ObjectId(String(req.query.assignee));
 
