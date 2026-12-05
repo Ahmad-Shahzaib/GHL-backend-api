@@ -30,6 +30,7 @@ import alertsRoutes from './alerts.routes';
 import treatmentsRoutes from './treatments.routes';
 import providerOverridesRoutes from './providerOverrides.routes';
 import kpiGoalsRoutes from './kpiGoals.routes';
+import { dataQualityRouter, kpisRouter } from './kpis.routes';
 import equipmentRoutes from './equipment.routes';
 import base44ProxyRoutes from './base44Proxy.routes';
 import importsRoutes from './imports.routes';
@@ -97,6 +98,8 @@ router.get('/', (_req: Request, res: Response) => {
         '/api/room-heatmap - Room utilization heatmap routes',
         '/api/workflows - Workflow management and optimization routes',
         '/api/reports - Optimization reports and projections routes',
+        '/api/kpis - KPI engine: preset metrics with comparisons, targets and series',
+        '/api/data-quality - Data health score and fix queues',
         '/api/alerts - Automation alerts and notifications routes',
         '/api/treatments - Treatment management routes',
         '/api/provider-overrides - Provider RPH override management',
@@ -134,6 +137,8 @@ router.use('/reports', authenticate, requirePermission('reports'), requireActive
 router.use('/alerts', authenticate, requirePermission('alerts'), requireActiveSubscription, alertsRoutes);
 router.use('/treatments', authenticate, requirePermission('treatments', ['scheduling', 'analytics']), redactFields(['costOfGoodsCents', 'marginCents', 'marginPct', 'unitsUsed'], ['treatments', 'analytics']), requireActiveSubscription, auditMutations('treatments', { treatments: Treatment }), treatmentsRoutes);
 router.use('/provider-overrides', authenticate, requirePermission('analytics'), requireActiveSubscription, auditMutations('provider-overrides'), providerOverridesRoutes);
+router.use('/kpis', authenticate, requirePermission('analytics', ['dashboard', 'reports']), requireActiveSubscription, kpisRouter);
+router.use('/data-quality', authenticate, requirePermission('analytics', ['dashboard', 'patients']), requireActiveSubscription, dataQualityRouter);
 router.use('/kpi-goals', authenticate, requirePermission('analytics', ['dashboard']), requireActiveSubscription, auditMutations('kpi-goals'), kpiGoalsRoutes);
 router.use('/equipment', authenticate, requirePermission('treatments', ['scheduling']), redactFields(['purchaseCostCents', 'monthlyCostCents', 'monthly_cost', 'is_fully_paid'], ['treatments', 'analytics']), requireActiveSubscription, auditMutations('equipment', { equipment: Equipment }), equipmentRoutes);
 router.use('/base44', base44ProxyRoutes);

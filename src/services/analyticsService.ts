@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import { Appointment, Opportunity, Patient, Payment, Pipeline } from '../models';
 import { DateRange } from '../utils/dateRange';
 import { getConsultConversion } from './conversionService';
+import { getKpiOverview } from './kpi/engine';
 
 const clinic = (clinicId: string) => new Types.ObjectId(clinicId);
 
@@ -16,9 +17,12 @@ export async function getKpiData(clinicId: string, range: DateRange) {
     Patient.aggregate([{ $match: { clinicId: id, createdAt: { $gte: range.start, $lte: range.end } } }, { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: 'UTC' } }, count: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
     Opportunity.aggregate([{ $match: { clinicId: id, openedAt: { $gte: range.start, $lte: range.end } } }, { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$openedAt', timezone: 'UTC' } }, count: { $sum: 1 }, valueCents: { $sum: '$estimatedValueCents' } } }, { $sort: { _id: 1 } }]),
   ]);
+  // Health score = share of KPI targets met (KPI engine), not a fixed formula.
+  const overview = await getKpiOverview(clinicId, range);
+  const systemScore = overview.score ?? 0;
   const patients = patientsRows[0]?.total || 0; const opp = opportunityRows[0] || {}; const appt = appointmentRows[0] || {}; const pay = paymentRows[0] || {};
-  const revenue = (pay.revenueCents || 0) / 100; const pipeline = (opp.valueCents || 0) / 100; const conversionRate = patients ? (opp.won || 0) / patients * 100 : 0; const hours = Math.max(0, appt.completedHours || 0); const avgRevenuePerHour = hours ? revenue / hours : 0; const days = Math.max(1, (range.end.getTime() - range.start.getTime()) / 86400000);
-  return { conversionRate, avgOpportunityValue: opp.total ? pipeline / opp.total : 0, pipelineGap: Math.max(0, 100 - conversionRate), avgRevenuePerHour, profitDensity: avgRevenuePerHour, totalContacts: patients, totalOpportunities: opp.total || 0, totalPipelineValue: pipeline, totalAppointments: appt.total || 0, totalRevenue: revenue, noShowRate: appt.total ? (appt.noShows || 0) / appt.total * 100 : 0, metrics: [], pipelineStats: [], contactsTrend: contactsTrend.map(row => ({ date: row._id, count: row.count })), opportunitiesTrend: opportunitiesTrend.map(row => ({ date: row._id, count: row.count, value: row.valueCents / 100 })), revenueTrend: revenueTrend.map(row => ({ date: row._id, revenue: row.revenueCents / 100 })), systemScore: Math.round(Math.min(100, conversionRate)), healthStatus: conversionRate >= 75 ? 'excellent' : conversionRate >= 50 ? 'good' : conversionRate >= 25 ? 'needs_attention' : 'critical', avgTimeToClose: opp.closeDays || 0, leadVelocity: patients / days, opportunityVelocity: (opp.total || 0) / days, dateRange: { startDate: range.start.toISOString(), endDate: range.end.toISOString() } };
+  const revenue = (pay.revenueCents || 0) / 100; const pipeline = (opp.valueCents || 0) / 100; const conversionRate = patients ? (opp.won || 0) / patients * 100 : 0; const hours = Math.max(0, appt.completedHours || 0); const metric = (k: string) => overview.metrics.find(m => m.key === k)?.value ?? null; const rphCents = metric('revenue_per_hour'); const avgRevenuePerHour = rphCents !== null ? rphCents / 100 : hours ? revenue / hours : 0; const days = Math.max(1, (range.end.getTime() - range.start.getTime()) / 86400000);
+  return { conversionRate, avgOpportunityValue: opp.total ? pipeline / opp.total : 0, pipelineGap: Math.max(0, 100 - conversionRate), avgRevenuePerHour, profitDensity: avgRevenuePerHour, totalContacts: patients, totalOpportunities: opp.total || 0, totalPipelineValue: pipeline, totalAppointments: appt.total || 0, totalRevenue: revenue, noShowRate: metric('no_show_rate') ?? 0, metrics: [], pipelineStats: [], contactsTrend: contactsTrend.map(row => ({ date: row._id, count: row.count })), opportunitiesTrend: opportunitiesTrend.map(row => ({ date: row._id, count: row.count, value: row.valueCents / 100 })), revenueTrend: revenueTrend.map(row => ({ date: row._id, revenue: row.revenueCents / 100 })), systemScore, healthStatus: systemScore >= 75 ? 'excellent' : systemScore >= 50 ? 'good' : systemScore >= 25 ? 'needs_attention' : 'critical', kpis: overview.metrics, avgTimeToClose: opp.closeDays || 0, leadVelocity: patients / days, opportunityVelocity: (opp.total || 0) / days, dateRange: { startDate: range.start.toISOString(), endDate: range.end.toISOString() } };
 }
 
 export async function getDashboardStats(clinicId: string, range: DateRange) {

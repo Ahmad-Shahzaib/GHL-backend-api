@@ -68,7 +68,7 @@ export const corsMiddleware = cors({
     'Accept',
     'Origin',
   ],
-  exposedHeaders: ['X-Total-Count', 'X-Page-Count'],
+  exposedHeaders: ['X-Total-Count', 'X-Page-Count', 'Content-Disposition'],
   maxAge: 86400, // 24 hours
 });
 
