@@ -28,7 +28,12 @@ const envSchema = z.object({
   // Stripe (optional)
   STRIPE_SECRET_KEY:  z.string().optional(),
   STRIPE_PRICE_BASIC: z.string().optional(),
+  STRIPE_PRICE_GROWTH: z.string().optional(),
   STRIPE_PRICE_PRO:   z.string().optional(),
+  /** Per-unit price for each location above the plan's included ones. */
+  STRIPE_PRICE_EXTRA_LOCATION: z.string().optional(),
+  /** Days a clinic keeps access after a failed renewal before it is suspended. */
+  BILLING_GRACE_DAYS: z.coerce.number().int().min(0).max(30).default(7),
   STRIPE_PRICE_AGENCY: z.string().optional(),
   STRIPE_SUCCESS_URL: z.string().url().optional(),
   STRIPE_CANCEL_URL:  z.string().url().optional(),

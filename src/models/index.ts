@@ -11,6 +11,8 @@ export * from './notifications';
 export * from './leads';
 export * from './marketing';
 export * from './ai';
+export * from './platform';
+export * from './compliance';
 export * from './Alert';
 export * from './ClinicKpiGoal';
 export * from './Equipment';

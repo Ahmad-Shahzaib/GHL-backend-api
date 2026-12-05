@@ -1,3 +1,4 @@
+import { enforceLimit, syncLocationBilling } from '../services/billing/billingService';
 import { Router, Request } from 'express';
 import { asyncHandler, Errors } from '../middleware/errorHandler';
 import { requirePermission } from '../middleware/auth';
@@ -39,7 +40,7 @@ router.get('/', asyncHandler(async (req: Request, res) => {
   res.json({ success: true, data: data.map(l => ({ ...l, id: String(l._id) })) });
 }));
 
-router.post('/', manage, asyncHandler(async (req: Request, res) => {
+router.post('/', manage, enforceLimit('locations'), asyncHandler(async (req: Request, res) => {
   const fields = pick(req.body);
   if (!fields.name) throw Errors.BadRequest('Location name is required');
   const clinicId = req.user!.clinicId;
@@ -48,6 +49,7 @@ router.post('/', manage, asyncHandler(async (req: Request, res) => {
   const created = await Location.create({ hours: defaultHours(), ...fields, clinicId });
   invalidateLocationCache(clinicId);
   await auditLog(req, 'location.create', 'Location', created._id, null, created.toObject());
+  void syncLocationBilling(req.user!.clinicId);
   res.status(201).json({ success: true, data: { ...created.toObject(), id: String(created._id) } });
 }));
 
@@ -82,6 +84,7 @@ router.delete('/:id', manage, asyncHandler(async (req: Request, res) => {
   await loc.save();
   invalidateLocationCache(req.user!.clinicId);
   await auditLog(req, 'location.delete', 'Location', loc._id, before, null);
+  void syncLocationBilling(req.user!.clinicId);
   res.json({ success: true, data: { id: String(loc._id) } });
 }));
 

@@ -5,6 +5,8 @@ import { publicLeadLimiter } from '../middleware/security';
 import { Clinic, LeadForm } from '../models';
 import { intakeLead, LeadInput, validateLead } from '../services/leads/leadService';
 import { tenantContext } from '../tenancy';
+import { isFeatureEnabled } from '../services/platform/featureFlags';
+import { brandingForHost } from '../services/platform/branding';
 
 /**
  * Public lead capture (M4.2), no login.
@@ -55,6 +57,7 @@ async function loadForm(formKey: string, withSecret = false) {
   if (!form || !form.isActive) throw Errors.NotFound('Form not found');
   const clinic = await tenantContext.bypass(() => Clinic.findOne({ _id: form.clinicId, deletedAt: null }).select('_id').lean());
   if (!clinic) throw Errors.NotFound('Form not found');
+  if (!(await isFeatureEnabled('lead_forms', String(form.clinicId)))) throw Errors.NotFound('Form not found');
   return form;
 }
 
@@ -85,6 +88,12 @@ router.post('/leads/:formKey/signed', publicLeadLimiter, asyncHandler(async (req
   const raw = (req as Request & { rawBody?: Buffer }).rawBody ? Buffer.from((req as Request & { rawBody: Buffer }).rawBody).toString('utf8') : '';
   if (!verifyLeadSignature((form as unknown as { secret: string }).secret, String(req.get('x-adgenix-timestamp') || ''), raw, String(req.get('x-adgenix-signature') || ''))) throw Errors.Unauthorized('Invalid or expired signature');
   await accept(req, res, form, 'api');
+}));
+
+/** Branding for the app on this host (white-label login page, M5.3). Public: logo, colours and product name only. */
+router.get('/branding', asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.json({ success: true, data: await brandingForHost(String(req.query.host || '')) });
 }));
 
 export default router;

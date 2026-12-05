@@ -44,7 +44,7 @@ export async function auditLog(req: Request, action: string, entityType: string,
       action,
       entityType,
       entityId: entityId && Types.ObjectId.isValid(String(entityId)) ? new Types.ObjectId(String(entityId)) : null,
-      metadata: { before: b, after: a, actorEmail: req.user.email, actorRole: req.user.role, ip: req.ip, userAgent: req.get('user-agent') || '', locationId: req.user.activeLocationId || null },
+      metadata: { before: b, after: a, actorEmail: req.user.email, actorRole: req.user.role, ip: req.ip, userAgent: req.get('user-agent') || '', locationId: req.user.activeLocationId || null, ...(req.user.impersonatorId ? { impersonatedBy: req.user.impersonatorEmail || req.user.impersonatorId } : {}) },
     });
   } catch (error) {
     logger.error('Audit log write failed', { error: error instanceof Error ? error.message : String(error), action });

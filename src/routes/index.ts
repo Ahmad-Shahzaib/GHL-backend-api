@@ -37,6 +37,10 @@ import { dataQualityRouter, kpisRouter } from './kpis.routes';
 import notificationsRoutes from './notifications.routes';
 import { AI_LIMITS, askAi, logAiError } from '../services/ai/askAi';
 import { generateInsights } from '../services/ai/insights';
+import { flagsForClinic, requireFeature } from '../services/platform/featureFlags';
+import { brandingForClinic } from '../services/platform/branding';
+import complianceRoutes from './compliance.routes';
+import { patientAccessLogger } from '../services/compliance/compliance';
 import leadsRoutes from './leads.routes';
 import publicLeadsRoutes from './publicLeads.routes';
 import { metaWebhookRouter } from './metaWebhook.routes';
@@ -139,7 +143,8 @@ router.use('/invoices', authenticate, requirePermission('payments'), requireActi
 router.use('/packages', authenticate, requirePermission('payments'), requireActiveSubscription, auditMutations('packages', { packages: PatientPackage }), packagesRouter);
 router.use('/memberships', authenticate, requirePermission('payments'), requireActiveSubscription, auditMutations('memberships', { memberships: Membership }), membershipsRouter);
 router.use('/users', authenticate, requirePermission('staff'), auditMutations('users', { users: User }), usersRoutes);
-router.use('/contacts', authenticate, requirePermission('patients', ['scheduling']), auditMutations('contacts', { contacts: Patient }), contactsRoutes);
+router.use('/contacts', authenticate, requirePermission('patients', ['scheduling']), patientAccessLogger, auditMutations('contacts', { contacts: Patient }), contactsRoutes);
+router.use('/compliance', authenticate, complianceRoutes);
 router.use('/opportunities', authenticate, requirePermission('analytics', ['patients']), opportunitiesRoutes);
 router.use('/calendar', authenticate, requirePermission('scheduling', ['dashboard', 'patients']), redactFields(['hourlyCostCents', 'commissionPct'], ['settings', 'analytics']), requireActiveSubscription, auditMutations('calendar', { appointments: Appointment, providers: Provider, resources: Room }), calendarRoutes);
 router.use('/room-heatmap', authenticate, requirePermission('analytics'), requireActiveSubscription, roomHeatmapRoutes);
@@ -159,7 +164,7 @@ router.use('/imports', authenticate, requireRole('owner'), requireActiveSubscrip
 router.use('/onboarding', onboardingRoutes);
 
 /** Ask AI (M4.4): answers from this clinic's own data. Keeps the old response shape ({ answer, response }) for the dashboard. */
-router.post('/ask-ai', authenticate, requirePermission('dashboard', ['analytics', 'reports']), requireActiveSubscription, asyncHandler(async (req: Request, res: Response) => {
+router.post('/ask-ai', authenticate, requirePermission('dashboard', ['analytics', 'reports']), requireActiveSubscription, requireFeature('ask_ai'), asyncHandler(async (req: Request, res: Response) => {
   try {
     const result = await askAi(req.user!.clinicId, String(req.body?.question || ''));
     res.json({ success: true, answer: result.answer, response: result.answer, data: result });
@@ -169,14 +174,24 @@ router.post('/ask-ai', authenticate, requirePermission('dashboard', ['analytics'
   }
 }));
 
-router.get('/ai/insights', authenticate, requirePermission('dashboard', ['analytics', 'reports']), asyncHandler(async (req: Request, res: Response) => {
+router.get('/ai/insights', authenticate, requirePermission('dashboard', ['analytics', 'reports']), requireFeature('ask_ai'), asyncHandler(async (req: Request, res: Response) => {
   const latest = await Insight.findOne({ clinicId: new Types.ObjectId(req.user!.clinicId) }).sort({ createdAt: -1 }).lean();
   res.json({ success: true, data: latest ? { id: String(latest._id), periodStart: latest.periodStart, periodEnd: latest.periodEnd, items: latest.items, source: latest.source, createdAt: latest.createdAt } : null });
 }));
 
-router.post('/ai/insights/generate', authenticate, requirePermission('analytics'), requireActiveSubscription, asyncHandler(async (req: Request, res: Response) => {
+router.post('/ai/insights/generate', authenticate, requirePermission('analytics'), requireActiveSubscription, requireFeature('ask_ai'), asyncHandler(async (req: Request, res: Response) => {
   const doc = await generateInsights(req.user!.clinicId);
   res.status(201).json({ success: true, data: { id: String(doc._id), periodStart: doc.periodStart, periodEnd: doc.periodEnd, items: doc.items, source: doc.source, createdAt: doc.createdAt } });
+}));
+
+/** Feature flags for the signed-in clinic, so the app can hide switched-off features (M5.2). */
+router.get('/features', authenticate, asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await flagsForClinic(req.user!.clinicId || null) });
+}));
+
+/** Branding for the signed-in clinic (its agency's white-label, or the default). */
+router.get('/branding', authenticate, asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await brandingForClinic(req.user!.clinicId || null) });
 }));
 
 router.get('/ai/usage', authenticate, asyncHandler(async (req: Request, res: Response) => {

@@ -6,8 +6,9 @@ const stripe = config.STRIPE_SECRET_KEY
   ? new Stripe(config.STRIPE_SECRET_KEY, { apiVersion: '2026-03-25.dahlia' })
   : undefined;
 
-const planPriceMap: Record<'basic' | 'pro' | 'agency', string | undefined> = {
+const planPriceMap: Record<'basic' | 'growth' | 'pro' | 'agency', string | undefined> = {
   basic:  config.STRIPE_PRICE_BASIC,
+  growth: config.STRIPE_PRICE_GROWTH,
   pro:    config.STRIPE_PRICE_PRO,
   agency: config.STRIPE_PRICE_AGENCY,
 };
@@ -56,7 +57,9 @@ class PaymentService {
     customerId: string;
     userId: string;
     clinicId?: string;
-    plan: 'basic' | 'pro' | 'agency';
+    plan: 'basic' | 'growth' | 'pro' | 'agency';
+    /** Locations beyond the plan's included ones (billed per unit when STRIPE_PRICE_EXTRA_LOCATION is set). */
+    extraLocations?: number;
     successUrl?: string;
     cancelUrl?: string;
   }) {
@@ -84,7 +87,7 @@ class PaymentService {
             plan: data.plan,
           },
         },
-        line_items: [{ price: priceId, quantity: 1 }],
+        line_items: [{ price: priceId, quantity: 1 }, ...(data.extraLocations && config.STRIPE_PRICE_EXTRA_LOCATION ? [{ price: config.STRIPE_PRICE_EXTRA_LOCATION, quantity: data.extraLocations }] : [])],
         mode:        'subscription',
         success_url: data.successUrl || config.STRIPE_SUCCESS_URL,
         cancel_url:  data.cancelUrl || config.STRIPE_CANCEL_URL,
@@ -165,7 +168,7 @@ class PaymentService {
 
   async changeSubscriptionPlan(
     subscriptionId: string,
-    plan: 'basic' | 'pro' | 'agency',
+    plan: 'basic' | 'growth' | 'pro' | 'agency',
     idempotencyKey: string
   ) {
     const stripeClient = this.ensureStripe();
@@ -174,13 +177,35 @@ class PaymentService {
       throw Errors.ServiceUnavailable(`Stripe price ID is not configured for plan: ${plan}`);
     }
     const subscription = await stripeClient.subscriptions.retrieve(subscriptionId);
-    const item = subscription.items?.data?.[0];
+    // The plan item is the one that is not the extra-location add-on.
+    const item = subscription.items?.data?.find((i: { price?: { id?: string } }) => i.price?.id !== config.STRIPE_PRICE_EXTRA_LOCATION) || subscription.items?.data?.[0];
     if (!item?.id) throw Errors.BadRequest('Stripe subscription has no billable item');
     return stripeClient.subscriptions.update(subscriptionId, {
       items: [{ id: item.id, price: priceId, quantity: 1 }],
       proration_behavior: 'create_prorations',
       metadata: { ...subscription.metadata, plan },
     }, { idempotencyKey });
+  }
+
+  /**
+   * Keep the per-location add-on quantity equal to the clinic's extra locations (M5.1). Adds, updates or removes
+   * the add-on item; prorated. No-op when no add-on price is configured.
+   */
+  async syncExtraLocations(subscriptionId: string, quantity: number) {
+    const addOn = config.STRIPE_PRICE_EXTRA_LOCATION;
+    if (!addOn) return null;
+    const stripeClient = this.ensureStripe();
+    const subscription = await stripeClient.subscriptions.retrieve(subscriptionId);
+    const item = subscription.items?.data?.find((i: { price?: { id?: string }; id: string; quantity?: number }) => i.price?.id === addOn);
+    if (!item && quantity <= 0) return subscription;
+    if (item && item.quantity === quantity) return subscription;
+    const items = item ? (quantity > 0 ? [{ id: item.id, quantity }] : [{ id: item.id, deleted: true }]) : [{ price: addOn, quantity }];
+    return stripeClient.subscriptions.update(subscriptionId, { items, proration_behavior: 'create_prorations' });
+  }
+
+  /** Stop renewing at the end of the paid period (account deletion), or undo that. */
+  async setCancelAtPeriodEnd(subscriptionId: string, cancel: boolean) {
+    return this.ensureStripe().subscriptions.update(subscriptionId, { cancel_at_period_end: cancel });
   }
 
   async createCustomerPortalSession(customerId: string, returnUrl?: string) {

@@ -54,6 +54,9 @@ export interface AuthUser {
   id: string;
   clinicId: string;
   agencyId?: string;
+  /** Present when a super admin is viewing as this user (M5.2). */
+  impersonatorId?: string;
+  impersonatorEmail?: string;
   activeLocationId?: string;
   email: string;
   firstName?: string;

@@ -1,3 +1,4 @@
+import { isFeatureEnabled } from '../services/platform/featureFlags';
 import { Router, Request, Response } from 'express';
 import { Types } from 'mongoose';
 import { asyncHandler, Errors } from '../middleware/errorHandler';
@@ -23,14 +24,15 @@ function connectorOr404(key: string) {
   return connector;
 }
 
-integrationsRouter.get('/', asyncHandler(async (_req: Request, res: Response) => {
+integrationsRouter.get('/', asyncHandler(async (req: Request, res: Response) => {
+  const metaOn = await isFeatureEnabled('meta_integrations', req.user!.clinicId);
   const rows = await Integration.find({}).lean(); // credentials are select:false, so they never leave the database layer
   const byProvider = new Map(rows.map(r => [r.provider, r]));
   const lastJobs = await SyncJob.aggregate([{ $sort: { createdAt: -1 } }, { $group: { _id: '$provider', job: { $first: '$$ROOT' } } }]);
   const jobFor = new Map(lastJobs.map(j => [j._id, j.job]));
   res.json({
     success: true,
-    data: listConnectors().map(c => {
+    data: listConnectors().filter(c => metaOn || !c.key.startsWith('meta_')).map(c => {
       const i = byProvider.get(c.key);
       return {
         key: c.key, label: c.label, description: c.description, comingSoon: Boolean(c.comingSoon), syncIntervalMinutes: c.syncIntervalMinutes,
@@ -46,6 +48,7 @@ integrationsRouter.get('/', asyncHandler(async (_req: Request, res: Response) =>
 const connect = asyncHandler(async (req: Request, res: Response) => {
   const connector = connectorOr404(req.params.provider);
   if (connector.comingSoon) throw Errors.BadRequest(`${connector.label} is not available yet`);
+  if (connector.key.startsWith('meta_') && !(await isFeatureEnabled('meta_integrations', req.user!.clinicId))) throw Errors.Forbidden('Meta integrations are not enabled for your account');
   const credentials: Record<string, string> = {};
   for (const f of connector.fields) {
     const v = req.body?.[f.name];

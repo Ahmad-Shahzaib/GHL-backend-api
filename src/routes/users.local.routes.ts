@@ -1,3 +1,4 @@
+import { enforceLimit } from '../services/billing/billingService';
 import { Router, Request } from 'express';
 import bcrypt from 'bcryptjs';
 import { authenticate } from '../middleware/auth';
@@ -74,7 +75,7 @@ async function otherActiveOwners(req: Request, excludeId: string) {
   return User.countDocuments({ clinicId: req.user!.clinicId, role: 'owner', isActive: true, _id: { $ne: excludeId } });
 }
 
-router.post('/', asyncHandler(async (req, res) => {
+router.post('/', enforceLimit('users'), asyncHandler(async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase();
   const fullName = String(req.body.fullName || [req.body.firstName, req.body.lastName].filter(Boolean).join(' ')).trim();
   const password = req.body.password;

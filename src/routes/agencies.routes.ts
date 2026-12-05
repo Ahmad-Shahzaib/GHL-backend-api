@@ -1,3 +1,4 @@
+import { clearBrandingCache } from '../services/platform/branding';
 import { Router, Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
@@ -63,13 +64,24 @@ router.put('/me', requireAgency, asyncHandler(async (req: Request, res: Response
   const before = agency.toObject();
   if (typeof req.body.name === 'string' && req.body.name.trim()) agency.name = req.body.name.trim();
   const b = req.body.branding || {};
-  for (const key of ['logo', 'primaryColor', 'secondaryColor', 'customDomain'] as const) {
+  for (const key of ['logo', 'primaryColor', 'secondaryColor', 'customDomain', 'productName'] as const) {
     if (b[key] === undefined) continue;
     if ((key === 'primaryColor' || key === 'secondaryColor') && !/^#[0-9a-fA-F]{6}$/.test(String(b[key]))) throw Errors.BadRequest(`${key} must be a hex color like #c9a96e`);
-    if (key === 'customDomain' && b[key] && !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(String(b[key]))) throw Errors.BadRequest('Invalid custom domain');
-    (agency.branding as any)[key] = b[key] || null;
+    if (key === 'customDomain' && b[key] && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(String(b[key]).trim())) throw Errors.BadRequest('Enter a domain like app.youragency.com (no https://)');
+    if (key === 'logo' && b[key] && !/^(data:image\/(png|jpeg|jpg|gif|webp|svg\+xml);base64,|https:\/\/)/i.test(String(b[key]))) throw Errors.BadRequest('Logo must be an image upload or an https:// link');
+    if (key === 'logo' && b[key] && String(b[key]).length > 2_800_000) throw Errors.BadRequest('Logo must not exceed 2MB');
+    if (key === 'productName' && b[key] && String(b[key]).trim().length > 60) throw Errors.BadRequest('Product name must be at most 60 characters');
+    if (key === 'customDomain') {
+      const next = b[key] ? String(b[key]).trim().toLowerCase() : null;
+      // A new domain must be approved again by the platform before it is trusted.
+      if (next !== (agency.branding?.customDomain || null)) agency.set('branding.customDomainVerified', false);
+      agency.set('branding.customDomain', next);
+      continue;
+    }
+    (agency.branding as any)[key] = typeof b[key] === 'string' ? b[key].trim() || null : b[key] || null;
   }
-  await agency.save();
+  try { await agency.save(); } catch (e) { if ((e as { code?: number }).code === 11000) throw Errors.BadRequest('That domain is already used by another agency'); throw e; }
+  clearBrandingCache();
   await auditLog(req, 'agency.update', 'Agency', agency._id, before, agency.toObject());
   res.json({ success: true, data: { id: String(agency._id), name: agency.name, branding: agency.branding } });
 }));

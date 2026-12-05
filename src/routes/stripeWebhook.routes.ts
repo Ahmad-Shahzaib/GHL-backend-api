@@ -1,3 +1,4 @@
+import { markPaymentFailed } from '../services/billing/billingService';
 import { Router, Request, Response } from 'express';
 import { paymentService } from '../services/paymentService';
 import { StripeProcessedEvent } from '../models/finance/StripeProcessedEvent';
@@ -8,16 +9,17 @@ import { ServiceInvoice } from '../models/finance/ServiceInvoice';
 import { logger } from '../utils/logger';
 import { config } from '../config';
 
-export function resolvePlanFromStripe(obj: any): 'basic' | 'pro' | 'agency' {
+export function resolvePlanFromStripe(obj: any): 'basic' | 'growth' | 'pro' | 'agency' {
   const metadataPlan = obj?.metadata?.plan || obj?.subscription_data?.metadata?.plan;
-  if (metadataPlan && ['basic', 'pro', 'agency'].includes(metadataPlan)) {
-    return metadataPlan as 'basic' | 'pro' | 'agency';
+  if (metadataPlan && ['basic', 'growth', 'pro', 'agency'].includes(metadataPlan)) {
+    return metadataPlan as 'basic' | 'growth' | 'pro' | 'agency';
   }
   const items = obj?.items?.data || obj?.line_items?.data || [];
   for (const item of items) {
     const priceId = item?.price?.id || item?.price;
     if (priceId && priceId === config.STRIPE_PRICE_AGENCY) return 'agency';
     if (priceId && priceId === config.STRIPE_PRICE_PRO) return 'pro';
+    if (priceId && priceId === config.STRIPE_PRICE_GROWTH) return 'growth';
     if (priceId && priceId === config.STRIPE_PRICE_BASIC) return 'basic';
   }
   const planId = obj?.plan?.id;
@@ -223,8 +225,9 @@ stripeWebhookRouter.post('/', async (req: Request, res: Response): Promise<void>
         }) : null;
 
         if (clinic) {
-          // If invoice paid, clinic is active and restored
+          // If invoice paid, clinic is active and restored; any dunning cycle ends.
           clinic.subscriptionStatus = 'active';
+          clinic.paymentFailedAt = null;
           if (subscriptionId) clinic.stripeSubscriptionId = subscriptionId;
           await clinic.save();
 
@@ -241,7 +244,7 @@ stripeWebhookRouter.post('/', async (req: Request, res: Response): Promise<void>
         const customerId = typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
         const subscriptionId = typeof invoice.subscription === 'string' ? invoice.subscription : invoice.subscription?.id;
 
-        logger.warn(`invoice.payment_failed: customer ${customerId}, subscription ${subscriptionId} — marking clinic paused`);
+        logger.warn(`invoice.payment_failed: customer ${customerId}, subscription ${subscriptionId} — starting grace period`);
 
         await ServiceInvoice.findOneAndUpdate(
           { stripeInvoiceId: invoice.id },
@@ -253,13 +256,12 @@ stripeWebhookRouter.post('/', async (req: Request, res: Response): Promise<void>
         }) : null;
 
         if (clinic) {
-          // Failure pauses access
-          clinic.subscriptionStatus = 'paused';
-          await clinic.save();
+          // Failure starts a grace period (BILLING_GRACE_DAYS) and alerts the owners; access stops when it ends.
+          await markPaymentFailed(String(clinic._id));
 
           await Subscription.findOneAndUpdate(
             { clinicId: clinic._id },
-            { status: 'paused', latestEventCreatedAt: new Date(event.created * 1000) }
+            { status: 'past_due', latestEventCreatedAt: new Date(event.created * 1000) }
           );
         }
         break;

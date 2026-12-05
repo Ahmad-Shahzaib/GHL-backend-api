@@ -4,11 +4,54 @@ import { asyncHandler, Errors } from '../middleware/errorHandler';
 import { Clinic, Subscription, Payment, Appointment, Patient } from '../models';
 import { User } from '../models/User';
 import { ApiResponse } from '../types';
+import { platformOverview, startImpersonation, systemHealth } from '../services/platform/platformAdmin';
+import { listFlags, updateFlag } from '../services/platform/featureFlags';
+import { Agency } from '../models';
 
 const router = Router();
 
 // Protect ALL admin routes: must be authenticated and must be superadmin
 router.use(authenticate, requireSuperAdmin);
+
+/** Platform overview (M5.2): totals, MRR by plan, and every account with its plan, status and MRR. */
+router.get('/overview', asyncHandler(async (_req: Request, res: Response) => {
+  res.json({ success: true, data: await platformOverview() });
+}));
+
+/** View the app as a clinic's owner for 30 minutes. Reason required; logged in the clinic's audit log. */
+router.post('/clinics/:id/impersonate', asyncHandler(async (req: Request, res: Response) => {
+  if (req.user!.impersonatorId) throw Errors.Forbidden('Already impersonating');
+  const data = await startImpersonation({ id: req.user!.id, email: req.user!.email }, String(req.params.id), String(req.body?.reason || ''), { ip: req.ip, userAgent: req.get('user-agent') || '' });
+  res.status(201).json({ success: true, data });
+}));
+
+router.get('/feature-flags', asyncHandler(async (_req: Request, res: Response) => {
+  res.json({ success: true, data: await listFlags() });
+}));
+
+router.put('/feature-flags/:key', asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await updateFlag(String(req.params.key), req.body || {}, req.user!.id) });
+}));
+
+router.get('/health', asyncHandler(async (_req: Request, res: Response) => {
+  res.json({ success: true, data: await systemHealth() });
+}));
+
+/** Approve or clear an agency's custom domain (white-label, M5.3). Only approved domains get CORS and branding. */
+router.put('/agencies/:id/domain', asyncHandler(async (req: Request, res: Response) => {
+  const agency = await Agency.findById(req.params.id);
+  if (!agency) throw Errors.NotFound('Agency not found');
+  agency.set('branding.customDomainVerified', Boolean(req.body?.verified) && Boolean(agency.branding?.customDomain));
+  await agency.save();
+  res.json({ success: true, data: { id: String(agency._id), customDomain: agency.branding?.customDomain || null, verified: Boolean((agency.branding as { customDomainVerified?: boolean }).customDomainVerified) } });
+}));
+
+router.get('/agencies', asyncHandler(async (_req: Request, res: Response) => {
+  const agencies = await Agency.find({}).sort({ createdAt: -1 }).lean();
+  const counts = await Clinic.aggregate([{ $match: { deletedAt: null, agencyId: { $ne: null } } }, { $group: { _id: '$agencyId', n: { $sum: 1 } } }]);
+  const by = new Map(counts.map(c => [String(c._id), c.n]));
+  res.json({ success: true, data: agencies.map(a => ({ id: String(a._id), name: a.name, status: a.status, clinics: by.get(String(a._id)) || 0, customDomain: a.branding?.customDomain || null, verified: Boolean((a.branding as { customDomainVerified?: boolean }).customDomainVerified) })) });
+}));
 
 /**
  * @route   GET /api/admin/clinics

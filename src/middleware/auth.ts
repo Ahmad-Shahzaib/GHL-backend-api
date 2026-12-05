@@ -17,6 +17,9 @@ declare global {
   }
 }
 
+/** Paths a super admin may not change while impersonating: billing, data export/deletion, credentials. */
+export const IMPERSONATION_BLOCKED = ['/api/billing', '/api/compliance', '/api/auth', '/api/users'];
+
 export const authenticate = (req: Request, res: Response, next: NextFunction): Promise<void> =>
   // Identity lookups must not inherit a tenant scope from an earlier authenticate in the same request.
   tenantContext.bypass(() => authenticateInner(req, res, next));
@@ -42,7 +45,22 @@ const authenticateInner = async (
       email?: string;
       locationId?: string;
       companyId?: string;
+      /** Set on super-admin impersonation tokens (M5.2). */
+      impersonatorId?: string;
+      purpose?: string;
     };
+    if (payload.purpose && payload.purpose !== 'impersonation') throw Errors.Unauthorized('Invalid token');
+
+    // Impersonation: the super admin must still be an active super admin, and account-level changes stay off limits.
+    let impersonator: { id: string; email: string } | null = null;
+    if (payload.impersonatorId) {
+      const admin = await User.findById(payload.impersonatorId).select('email role isActive').lean();
+      if (!admin || admin.role !== 'superadmin' || !admin.isActive) throw Errors.Unauthorized('Impersonation session is no longer valid');
+      impersonator = { id: String(admin._id), email: admin.email };
+      if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && IMPERSONATION_BLOCKED.some(p => req.originalUrl.startsWith(p))) {
+        throw Errors.Forbidden('This action is not available while viewing as a clinic. Ask the clinic owner to do it.');
+      }
+    }
 
     const dbUser = await User.findById(payload.userId);
     if (!dbUser || !dbUser.isActive) throw Errors.Unauthorized('User not found or inactive');
@@ -82,6 +100,7 @@ const authenticateInner = async (
       companyId: dbUser.companyId,
       permissions: resolvePermissions(dbUser.role, dbUser.permissions),
       role: dbUser.role,
+      ...(impersonator ? { impersonatorId: impersonator.id, impersonatorEmail: impersonator.email } : {}),
     };
 
     if (clinicId) {
@@ -161,50 +180,17 @@ export const requireActiveSubscription = async (
       return next(Errors.NotFound('Clinic not found'));
     }
 
-    const now = new Date();
-    // Check if 7-day trial has expired without payment
-    if (
-      clinic.subscriptionStatus === 'trialing' &&
-      clinic.trialEndsAt &&
-      now > new Date(clinic.trialEndsAt)
-    ) {
-      clinic.subscriptionStatus = 'paused';
-      await clinic.save();
-      return next(
-        new APIError(
-          'Your 7-day free trial has expired. Please update your payment method to restore access.',
-          402,
-          'SUBSCRIPTION_PAUSED',
-          { subscriptionStatus: 'paused' }
-        )
-      );
+    const { accessState } = await import('../services/billing/billingService');
+    const state = accessState(clinic);
+    if (!state.allowed) {
+      if (state.code === 'SUBSCRIPTION_PAUSED' && clinic.subscriptionStatus === 'trialing') {
+        clinic.subscriptionStatus = 'paused';
+        await clinic.save();
+      }
+      return next(new APIError(state.message, state.status, state.code, { subscriptionStatus: clinic.subscriptionStatus }));
     }
-
-    if (
-      clinic.subscriptionStatus === 'paused' ||
-      clinic.subscriptionStatus === 'past_due' ||
-      clinic.subscriptionStatus === 'unpaid'
-    ) {
-      return next(
-        new APIError(
-          'Account paused due to payment issue. Please update your card to continue.',
-          402,
-          'SUBSCRIPTION_PAUSED',
-          { subscriptionStatus: clinic.subscriptionStatus }
-        )
-      );
-    }
-
-    if (clinic.subscriptionStatus === 'canceled') {
-      return next(  
-        new APIError(
-          'Subscription has been canceled. Please reactivate your plan to access the dashboard.',
-          403,
-          'SUBSCRIPTION_CANCELED',
-          { subscriptionStatus: 'canceled' }
-        )
-      );
-    }
+    // During the grace period after a failed payment, tell the app to show a banner.
+    if (state.warning) _res.setHeader('X-Billing-Warning', state.warning);
 
     next();
   } catch (err) {

@@ -7,7 +7,12 @@ export interface IClinic extends Document {
   slug: string;
   timezone: string;
   currency: string;
-  plan: 'trial' | 'basic' | 'pro' | 'agency';
+  plan: 'trial' | 'basic' | 'growth' | 'pro' | 'agency';
+  /** First failed renewal of the current dunning cycle; access continues for a grace period (M5.1). */
+  paymentFailedAt: Date | null;
+  /** Account deletion requested (M5.4): all data is purged on this date unless the request is cancelled. */
+  deletionScheduledFor: Date | null;
+  deletionRequestedBy: Types.ObjectId | null;
   subscriptionStatus: 'trialing' | 'active' | 'paused' | 'past_due' | 'canceled' | 'unpaid';
   trialEndsAt: Date | null;
   stripeCustomerId: string | null;
@@ -40,7 +45,10 @@ const schema = new Schema<IClinic>({
   slug: { type: String, required: true, lowercase: true, trim: true },
   timezone: { type: String, required: true },
   currency: { type: String, required: true, uppercase: true, minlength: 3, maxlength: 3 },
-  plan: { type: String, enum: ['trial', 'basic', 'pro', 'agency'], default: 'trial' },
+  plan: { type: String, enum: ['trial', 'basic', 'growth', 'pro', 'agency'], default: 'trial' },
+  paymentFailedAt: { type: Date, default: null },
+  deletionScheduledFor: { type: Date, default: null },
+  deletionRequestedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   subscriptionStatus: { type: String, enum: ['trialing', 'active', 'paused', 'past_due', 'canceled', 'unpaid'], default: 'trialing' },
   trialEndsAt: { type: Date, default: null },
   stripeCustomerId: { type: String, default: undefined },

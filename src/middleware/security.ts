@@ -53,8 +53,13 @@ const strictCors = cors({
     if (corsOrigins.includes(origin) || config.NODE_ENV === 'development') {
       callback(null, true);
     } else {
-      logger.warn(`CORS blocked request from origin: ${origin}`);
-      callback(new Error('Not allowed by CORS'));
+      // Approved white-label agency domains (M5.3) are allowed without editing CORS_ORIGIN.
+      import('../services/platform/branding').then(m => m.isAllowedCustomOrigin(origin)).then(ok => {
+        if (ok) return callback(null, true);
+        logger.warn(`CORS blocked request from origin: ${origin}`);
+        callback(new Error('Not allowed by CORS'));
+      }).catch(() => callback(new Error('Not allowed by CORS')));
+      return;
     }
   },
   credentials: true,
@@ -68,7 +73,7 @@ const strictCors = cors({
     'Accept',
     'Origin',
   ],
-  exposedHeaders: ['X-Total-Count', 'X-Page-Count', 'Content-Disposition'],
+  exposedHeaders: ['X-Total-Count', 'X-Page-Count', 'Content-Disposition', 'X-Billing-Warning'],
   maxAge: 86400, // 24 hours
 });
 

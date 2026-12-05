@@ -9,6 +9,7 @@ import { getDataHealth } from '../kpi/dataQuality';
 import { getKpiOverview, KpiResult } from '../kpi/engine';
 import { buildReportView, ReportViewKey } from '../kpi/reportViews';
 import { leadStats } from '../leads/leadService';
+import { PLANS } from '../billing/plans';
 
 /**
  * Ask AI on the clinic's real data (M4.4).
@@ -21,7 +22,7 @@ import { leadStats } from '../leads/leadService';
 /** Reports the model may read. All are aggregates; none lists individual patients. */
 export const AI_REPORT_VIEWS: ReportViewKey[] = ['executive', 'revenue', 'marketing', 'campaigns', 'providers', 'treatments', 'equipment', 'heatmap', 'locations'];
 /** Questions per calendar month by plan. Rule-based answers (no API key) are not counted. */
-export const AI_LIMITS: Record<string, number> = { trial: 25, basic: 50, pro: 300, agency: 1000 };
+export const AI_LIMITS: Record<string, number> = Object.fromEntries(Object.values(PLANS).map(p => [p.key, p.limits.aiQuestions]));
 const MAX_TOOL_ROUNDS = 6;
 const DAY = 86400000;
 

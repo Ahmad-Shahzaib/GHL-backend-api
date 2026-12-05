@@ -9,6 +9,8 @@ import { ServiceInvoice } from '../models/finance/ServiceInvoice';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { resolvePlanFromStripe } from './stripeWebhook.routes';
+import { accessState, graceEndsAt, priceSummary, syncLocationBilling, usageFor } from '../services/billing/billingService';
+import { extraLocations, planFor, PLANS } from '../services/billing/plans';
 
 const router = Router();
 
@@ -27,6 +29,11 @@ const invoiceSchema = z.object({
 
 router.use(authenticate, requireRole('owner', 'superadmin'));
 
+/** GET /api/billing/plans — the catalog shown on the plans page. */
+router.get('/plans', asyncHandler(async (_req: Request, res: Response) => {
+  res.json({ success: true, data: Object.values(PLANS).filter(p => p.selfServe || p.key === 'agency') });
+}));
+
 /**
  * GET /api/billing/status
  * Public status info for the authenticated clinic
@@ -42,6 +49,8 @@ router.get(
     if (!clinic) throw Errors.NotFound('Clinic not found');
 
     const now = new Date();
+    const usage = await usageFor(String(clinic._id), now);
+    const state = accessState(clinic, now);
     let trialDaysLeft = 0;
     if (clinic.subscriptionStatus === 'trialing' && clinic.trialEndsAt) {
       const diffMs = new Date(clinic.trialEndsAt).getTime() - now.getTime();
@@ -67,6 +76,11 @@ router.get(
         isActive: clinic.subscriptionStatus === 'active',
         isPaused,
         isCanceled,
+        planDetails: planFor(clinic.plan),
+        price: priceSummary(clinic.plan, usage.locations),
+        usage,
+        graceEndsAt: graceEndsAt(clinic.paymentFailedAt),
+        warning: state.allowed ? state.warning : state.message,
         hasStripeCustomer: Boolean(clinic.stripeCustomerId),
         hasStripeSubscription: Boolean(clinic.stripeSubscriptionId),
         stripeCustomerId: clinic.stripeCustomerId,
@@ -144,8 +158,8 @@ router.post(
       throw Errors.Unauthorized('Clinic context required');
     }
 
-    const plan = (req.body.plan || 'pro') as 'basic' | 'pro' | 'agency';
-    if (!['basic', 'pro', 'agency'].includes(plan)) {
+    const plan = (req.body.plan || 'pro') as 'basic' | 'growth' | 'pro' | 'agency';
+    if (!['basic', 'growth', 'pro', 'agency'].includes(plan)) {
       throw Errors.BadRequest('Invalid plan. Valid options: basic, pro, agency.');
     }
 
@@ -164,6 +178,8 @@ router.post(
       );
       clinic.plan = plan;
       await clinic.save();
+      // The new plan includes a different number of locations: re-bill the add-on.
+      await syncLocationBilling(String(clinic._id));
       return res.json({
         success: true,
         data: { action: 'updated', plan, subscriptionId: subscription.id },
@@ -193,6 +209,7 @@ router.post(
         userId: user._id.toString(),
         clinicId: clinic._id.toString(),
         plan,
+        extraLocations: extraLocations(planFor(plan), (await usageFor(String(clinic._id))).locations),
         successUrl,
         cancelUrl,
       });
@@ -207,6 +224,14 @@ router.post(
     }
   })
 );
+
+/** GET /api/billing/subscription-invoices — the clinic's own Stripe subscription invoices (receipts). */
+router.get('/subscription-invoices', asyncHandler(async (req: Request, res: Response) => {
+  const clinic = await Clinic.findById(req.user!.clinicId).select('stripeCustomerId').lean();
+  if (!clinic?.stripeCustomerId || !paymentService.isConfigured()) { res.json({ success: true, data: [] }); return; }
+  const list = await paymentService.listInvoices(clinic.stripeCustomerId, 24);
+  res.json({ success: true, data: list.data.map((i: any) => ({ id: i.id, number: i.number, status: i.status, totalCents: i.total, currency: String(i.currency || 'usd').toUpperCase(), created: new Date(i.created * 1000), periodEnd: i.period_end ? new Date(i.period_end * 1000) : null, hostedInvoiceUrl: i.hosted_invoice_url || null, pdf: i.invoice_pdf || null })) });
+}));
 
 /**
  * GET /api/billing/invoices
