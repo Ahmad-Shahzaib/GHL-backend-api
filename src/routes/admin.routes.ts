@@ -6,6 +6,7 @@ import { User } from '../models/User';
 import { ApiResponse } from '../types';
 import { platformOverview, startImpersonation, systemHealth } from '../services/platform/platformAdmin';
 import { listFlags, updateFlag } from '../services/platform/featureFlags';
+import { clearBrandingCache } from '../services/platform/branding';
 import { Agency } from '../models';
 
 const router = Router();
@@ -43,6 +44,8 @@ router.put('/agencies/:id/domain', asyncHandler(async (req: Request, res: Respon
   if (!agency) throw Errors.NotFound('Agency not found');
   agency.set('branding.customDomainVerified', Boolean(req.body?.verified) && Boolean(agency.branding?.customDomain));
   await agency.save();
+  // Approval and revocation take effect at once (branding lookup and CORS read this cache).
+  clearBrandingCache();
   res.json({ success: true, data: { id: String(agency._id), customDomain: agency.branding?.customDomain || null, verified: Boolean((agency.branding as { customDomainVerified?: boolean }).customDomainVerified) } });
 }));
 

@@ -69,7 +69,7 @@ test('limits, MRR, impersonation, flags, white-label, erasure, export and purge 
   const { config } = require('../dist/src/config');
   const cleanup = await connectTestDatabase('adgenix_m5_test');
   const agency = await Agency.create({ name: 'Glow Group', slug: `glow-${Date.now()}`, branding: { primaryColor: '#3366ff', customDomain: 'app.glowgroup.test', customDomainVerified: true, productName: 'Glow OS' } });
-  const clinic = await Clinic.create({ name: 'Paying Clinic', slug: `pay-${Date.now()}`, timezone: 'UTC', currency: 'USD', plan: 'basic', subscriptionStatus: 'active', agencyId: agency._id });
+  const clinic = await Clinic.create({ name: 'Paying Clinic', slug: `pay-${Date.now()}`, timezone: 'UTC', currency: 'USD', plan: 'basic', subscriptionStatus: 'active', agencyId: agency._id, stripeSubscriptionId: 'sub_test_1' });
   const trial = await Clinic.create({ name: 'Trial Clinic', slug: `trial-${Date.now()}`, timezone: 'UTC', currency: 'USD', plan: 'trial', subscriptionStatus: 'trialing' });
   const cid = String(clinic._id);
   try {
@@ -88,6 +88,11 @@ test('limits, MRR, impersonation, flags, white-label, erasure, export and purge 
     const row = o.accounts.find(a => a.id === cid);
     assert.equal(row.mrrCents, 19900 + 9900);
     assert.equal(o.accounts.find(a => a.id === String(trial._id)).mrrCents, 0);
+    const comped = await Clinic.create({ name: 'Comped', slug: `comp-${Date.now()}`, timezone: 'UTC', currency: 'USD', plan: 'pro', subscriptionStatus: 'active' });
+    const o2 = await platformOverview();
+    assert.equal(o2.accounts.find(a => a.id === String(comped._id)).mrrCents, 0, 'active without a Stripe subscription is not revenue');
+    assert.equal(o2.totals.unbilledActive, 1);
+    await Clinic.deleteOne({ _id: comped._id });
     assert.equal(o.totals.mrrCents, 29800);
     assert.equal(o.totals.arrCents, 29800 * 12);
     assert.equal(row.agency, 'Glow Group');

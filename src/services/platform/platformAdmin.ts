@@ -16,13 +16,13 @@ const PAYING = ['active', 'past_due'];
 
 export interface AccountRow {
   id: string; name: string; agency: string | null; plan: string; planName: string; status: string; locations: number; users: number;
-  mrrCents: number; createdAt: Date; trialEndsAt: Date | null; paymentFailedAt: Date | null; lastLogin: Date | null; ownerEmail: string | null;
+  mrrCents: number; billed: boolean; createdAt: Date; trialEndsAt: Date | null; paymentFailedAt: Date | null; lastLogin: Date | null; ownerEmail: string | null;
 }
 
 export async function platformOverview(now = new Date()) {
   return tenantContext.bypass(async () => {
     const [clinics, agencies, locationCounts, users] = await Promise.all([
-      Clinic.find({ deletedAt: null }).select('name plan subscriptionStatus createdAt trialEndsAt paymentFailedAt agencyId updatedAt').lean(),
+      Clinic.find({ deletedAt: null }).select('name plan subscriptionStatus createdAt trialEndsAt paymentFailedAt agencyId updatedAt stripeSubscriptionId').lean(),
       Agency.find({}).select('name status plan').lean(),
       Location.aggregate([{ $match: { deletedAt: null } }, { $group: { _id: '$clinicId', n: { $sum: 1 } } }]),
       User.aggregate([{ $match: { clinicId: { $ne: null }, isActive: true } }, { $group: { _id: '$clinicId', n: { $sum: 1 }, lastLogin: { $max: '$lastLogin' }, owner: { $min: { $cond: [{ $eq: ['$role', 'owner'] }, '$email', null] } } } }]),
@@ -37,7 +37,8 @@ export async function platformOverview(now = new Date()) {
       const u = userBy.get(String(c._id));
       return {
         id: String(c._id), name: c.name, agency: c.agencyId ? agencyBy.get(String(c.agencyId)) || null : null, plan: plan.key, planName: plan.name, status: c.subscriptionStatus,
-        locations, users: u?.n || 0, mrrCents: PAYING.includes(c.subscriptionStatus) ? monthlyPriceCents(plan, locations) : 0,
+        // Only clinics with a Stripe subscription pay; demo, comped or agency-covered clinics add no MRR.
+        locations, users: u?.n || 0, billed: Boolean(c.stripeSubscriptionId), mrrCents: PAYING.includes(c.subscriptionStatus) && c.stripeSubscriptionId ? monthlyPriceCents(plan, locations) : 0,
         createdAt: (c as unknown as { createdAt: Date }).createdAt, trialEndsAt: c.trialEndsAt || null, paymentFailedAt: c.paymentFailedAt || null, lastLogin: u?.lastLogin || null, ownerEmail: u?.owner || null,
       };
     });
@@ -45,10 +46,10 @@ export async function platformOverview(now = new Date()) {
     const byPlan: Record<string, { clinics: number; mrrCents: number }> = {};
     for (const r of rows) { byPlan[r.planName] ??= { clinics: 0, mrrCents: 0 }; byPlan[r.planName].clinics += 1; byPlan[r.planName].mrrCents += r.mrrCents; }
     const canceled30 = clinics.filter(c => c.subscriptionStatus === 'canceled' && new Date((c as unknown as { updatedAt: Date }).updatedAt).getTime() > now.getTime() - 30 * DAY).length;
-    const paying = count(r => PAYING.includes(r.status));
+    const paying = count(r => PAYING.includes(r.status) && r.billed);
     return {
       totals: {
-        clinics: rows.length, agencies: agencies.length, paying, trialing: count(r => r.status === 'trialing'), pastDue: count(r => r.status === 'past_due'),
+        clinics: rows.length, agencies: agencies.length, paying, unbilledActive: count(r => PAYING.includes(r.status) && !r.billed), trialing: count(r => r.status === 'trialing'), pastDue: count(r => r.status === 'past_due'),
         paused: count(r => ['paused', 'unpaid'].includes(r.status)), canceled: count(r => r.status === 'canceled'),
         mrrCents: rows.reduce((s, r) => s + r.mrrCents, 0), arrCents: rows.reduce((s, r) => s + r.mrrCents, 0) * 12,
         newLast30: count(r => new Date(r.createdAt).getTime() > now.getTime() - 30 * DAY),
