@@ -8,6 +8,7 @@ import { platformOverview, startImpersonation, systemHealth } from '../services/
 import { listFlags, updateFlag } from '../services/platform/featureFlags';
 import { clearBrandingCache } from '../services/platform/branding';
 import { Agency } from '../models';
+import { listMeta, parseList, searchFilter } from '../utils/listQuery';
 import { createPlan, deletePlan, listPlansAdmin, updatePlan } from '../services/billing/planService';
 
 const router = Router();
@@ -47,6 +48,24 @@ router.put('/plans/:key', asyncHandler(async (req: Request, res: Response) => {
 }));
 router.delete('/plans/:key', asyncHandler(async (req: Request, res: Response) => {
   res.json({ success: true, data: await deletePlan(String(req.params.key)) });
+}));
+
+/** Every user on the platform (User Management): search, role/status filter, paged. Clinic name included. */
+router.get('/users', asyncHandler(async (req: Request, res: Response) => {
+  const o = parseList(req, { sortable: { name: 'fullName', email: 'email', role: 'role', created: 'createdAt' }, defaultSort: '-created' });
+  const filter: Record<string, unknown> = {};
+  const search = searchFilter(req.query.q, ['fullName', 'email']); if (search) Object.assign(filter, search);
+  if (req.query.role) filter.role = { $in: String(req.query.role).split(',').filter(Boolean) };
+  if (req.query.status === 'active') filter.isActive = true;
+  if (req.query.status === 'inactive') filter.isActive = false;
+  const [total, users] = await Promise.all([
+    User.countDocuments(filter),
+    User.find(filter).select('fullName email role isActive status clinicId lastLogin createdAt').sort(o.sort).skip(o.skip).limit(o.limit).lean(),
+  ]);
+  const clinicIds = [...new Set(users.map(u => u.clinicId).filter(Boolean).map(String))];
+  const clinics = clinicIds.length ? await Clinic.find({ _id: { $in: clinicIds } }).select('name').lean() : [];
+  const names = new Map(clinics.map(c => [String(c._id), c.name]));
+  res.json({ success: true, data: users.map(u => ({ _id: String(u._id), fullName: u.fullName || '', email: u.email, role: u.role, isActive: u.isActive, status: u.status, clinic: u.clinicId ? names.get(String(u.clinicId)) || null : null, lastLogin: (u as { lastLogin?: Date }).lastLogin || null, createdAt: (u as { createdAt?: Date }).createdAt })), meta: listMeta(total, o) });
 }));
 
 router.get('/health', asyncHandler(async (_req: Request, res: Response) => {
