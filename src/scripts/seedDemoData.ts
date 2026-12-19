@@ -7,7 +7,10 @@
  *   npx ts-node --transpile-only src/scripts/seedDemoData.ts --reset    remove the demo data this script created, then add it again
  *
  * Everything it creates is marked (patient tag "demo-seed", invoice notes "demo-seed") so --reset removes only that,
- * never records you entered yourself. Not for production: it refuses to run when NODE_ENV=production.
+ * never records you entered yourself. It also adds 60 days of ad spend and pipeline cards for the marketing screens.
+ *
+ * Target clinic: OWNER_EMAIL (default demo@adgenix.com). Production needs ALLOW_PRODUCTION=yes, because it writes fake patients
+ * and payments into that clinic (use --reset to remove them again).
  */
 import crypto from 'crypto';
 import mongoose, { Types } from 'mongoose';
@@ -15,6 +18,9 @@ import { config } from '../config';
 import { Appointment, Clinic, Invoice, Membership, MembershipPlan, PackagePlan, Patient, PatientActivity, PatientPackage, Payment, Provider, Room } from '../models';
 import { nextInvoiceNumber } from '../models/finance/Invoice';
 import { Equipment } from '../models/Equipment';
+import { AdSpend } from '../models/marketing';
+import { Opportunity } from '../models/crm';
+import { ensureDefaultPipeline } from '../services/leads/leadService';
 import { Treatment } from '../models/Treatment';
 import { Location } from '../models/tenancy';
 import { User } from '../models/User';
@@ -50,12 +56,13 @@ const SOURCES: Array<{ leadSource: string; utm: { source: string; medium: string
 type Stage = 'lead' | 'consult' | 'patient' | 'repeat' | 'lapsed';
 
 async function main(): Promise<void> {
-  if (config.NODE_ENV === 'production') throw new Error('Demo data is disabled in production');
+  if (config.NODE_ENV === 'production' && process.env.ALLOW_PRODUCTION !== 'yes') throw new Error('Demo data is off in production. Add ALLOW_PRODUCTION=yes to fill a clinic with fake demo records on purpose.');
   const reset = process.argv.includes('--reset');
   await mongoose.connect(config.MONGODB_URI);
 
-  const foundOwner = await User.findOne({ email: 'demo@adgenix.com', role: 'owner' });
-  if (!foundOwner?.clinicId) throw new Error('Demo owner not found. Run: npx ts-node --transpile-only src/scripts/seedDemoOwner.ts');
+  const ownerEmail = (process.env.OWNER_EMAIL || 'demo@adgenix.com').trim().toLowerCase();
+  const foundOwner = await User.findOne({ email: ownerEmail, role: 'owner' });
+  if (!foundOwner?.clinicId) throw new Error(`Owner ${ownerEmail} not found (it must be a clinic owner). For the default demo owner run: npx ts-node --transpile-only src/scripts/seedDemoOwner.ts`);
   const owner = foundOwner;
   const clinicId = owner.clinicId as Types.ObjectId;
   const cid = String(clinicId);
@@ -286,13 +293,62 @@ async function main(): Promise<void> {
   const activities = patients.filter(p => !p.name.includes('.')).flatMap(p => (chance(0.55) ? [{ clinicId, patientId: p._id, kind: pick(['note', 'call', 'email', 'sms']), direction: pick(['inbound', 'outbound']), subject: null, body: pick(notes), authorUserId: owner._id, occurredAt: new Date(+now - between(1, 60) * DAY) }] : []));
   await PatientActivity.insertMany(activities.map(a => ({ ...a, direction: a.kind === 'note' ? null : a.direction })), { ordered: false });
 
+  // ── Marketing: 60 days of ad spend and pipeline cards ──────────────────────
+  const campaigns = [
+    { platform: 'meta' as const, id: 'demo-c1', name: 'botox-spring', daily: 6500, ctr: 0.021, cpm: 1400 },
+    { platform: 'meta' as const, id: 'demo-c2', name: 'filler-reels', daily: 4200, ctr: 0.017, cpm: 1100 },
+    { platform: 'google' as const, id: 'demo-c3', name: 'med-spa-near-me', daily: 5000, ctr: 0.048, cpm: 3200 },
+  ];
+  const adRows = [];
+  for (let d = 59; d >= 0; d--) {
+    const day = new Date(+now - d * DAY).toISOString().slice(0, 10);
+    for (const c of campaigns) {
+      const spendCents = Math.round(c.daily * (0.7 + rand() * 0.6));
+      const impressions = Math.round((spendCents / 100 / c.cpm) * 1000 * 100);
+      const clicks = Math.round(impressions * c.ctr * (0.8 + rand() * 0.4));
+      adRows.push({ clinicId, platform: c.platform, date: day, campaignId: c.id, campaignName: c.name, adSetId: null, adSetName: null, adId: null, adName: TAG, spendCents, impressions, clicks, platformLeads: Math.round(clicks * 0.06), currency: 'USD', source: 'manual' });
+    }
+  }
+  await AdSpend.insertMany(adRows, { ordered: false });
+
+  // Recent ad-sourced leads (last 28 days) so the campaign report has attributed leads and bookings.
+  const adSources = [{ source: 'facebook', medium: 'cpc', campaign: 'botox-spring', ls: 'meta_ads' }, { source: 'instagram', medium: 'cpc', campaign: 'filler-reels', ls: 'meta_ads' }, { source: 'google', medium: 'cpc', campaign: 'med-spa-near-me', ls: 'google_ads' }];
+  const recentAppts: Array<Record<string, unknown>> = [];
+  for (let i = 0; i < 18; i++) {
+    const a = adSources[i % 3];
+    const first = FIRST[(i * 5 + 3) % FIRST.length], last = LAST[(i * 7 + 11) % LAST.length];
+    const created = new Date(+now - between(1, 27) * DAY);
+    const row = await Patient.create({ clinicId, firstName: first, lastName: last, email: `${first}.${last}.ad${i}@example.com`.toLowerCase(), phone: `+1 (312) 555-${String(2000 + i * 11).slice(-4)}`, status: 'lead', source: 'demo-seed', leadSource: a.ls, utm: { source: a.source, medium: a.medium, campaign: a.campaign, content: null, term: null }, tags: [TAG], consent: { marketing: true, sms: true, email: true, updatedAt: created } });
+    await Patient.collection.updateOne({ _id: row._id }, { $set: { createdAt: created, updatedAt: created } });
+    patients.push({ _id: row._id, stage: i % 3 === 0 ? 'consult' : 'lead', name: `${first} ${last}` });
+    if (i % 3 === 0) {
+      const at = new Date(+created + between(1, 4) * DAY);
+      recentAppts.push({ _id: new Types.ObjectId(), clinicId, locationId: mainLocId, patientId: row._id, providerId: pick(providers)._id, treatmentId: consult._id, roomId: pick(mainRooms)._id, startsAt: at, endsAt: new Date(+at + consult.minutes * 60_000), status: at < now ? 'completed' : 'scheduled', type: 'consult', priceCents: consult.priceCents, notes: null, cancellationReason: null, externalRefs: [], deletedAt: null, rescheduledFromId: null, createdAt: created, updatedAt: at });
+    }
+  }
+  if (recentAppts.length) await Appointment.collection.insertMany(recentAppts as never[]);
+
+  const pipeline = await ensureDefaultPipeline(cid);
+  const stageOf = (name: string) => pipeline.stages.find(st => st.name === name)!;
+  const owners = [owner._id];
+  const oppDocs = patients.filter(p => !p.name.includes('.')).map((p, i) => {
+    const openedAt = new Date(+now - between(1, 55) * DAY);
+    const won = p.stage === 'patient' || p.stage === 'repeat' || p.stage === 'lapsed';
+    const stage = won ? stageOf('Won') : p.stage === 'consult' ? stageOf('Consult booked') : i % 3 === 0 ? stageOf('Contacted') : stageOf('New lead');
+    const lost = !won && p.stage === 'lead' && i % 4 === 0;
+    const st = lost ? stageOf('Lost') : stage;
+    return { clinicId, patientId: p._id, title: p.name, pipelineId: pipeline._id, stageId: st._id, status: won ? 'won' : lost ? 'lost' : 'open', estimatedValueCents: pick([35000, 65000, 18000, 50000, 25000]), openedAt, closedAt: won || lost ? new Date(+openedAt + between(1, 12) * DAY) : null, source: TAG, assignedUserId: owners[0], assignedAt: openedAt, firstContactAt: new Date(+openedAt + between(5, 600) * 60_000), lostReason: lost ? pick(['Price', 'Not ready yet', 'No response']) : null };
+  });
+  await Opportunity.insertMany(oppDocs, { ordered: false });
+
   const life = await recomputeLifecycle(cid);
   await mongoose.disconnect();
   console.log(`Demo data added to ${clinic.name}:`);
   console.log(`  patients ${patients.length} (incl. 2 duplicate pairs), providers ${providers.length}, rooms ${mainRooms.length + branchRooms.length} (2 at Downtown Branch), treatments ${treatments.length}`);
   console.log(`  appointments ${appts.length}, invoices ${invoiceCount + memberInvoices} (${refundCount} with refunds), payments ${paymentDocs.length}, packages ${packageDocs.length}, memberships ${members.length}, notes ${activities.length}`);
   console.log(`  lifecycle recalculated for ${life.checked} patients (${life.updated} updated)`);
-  console.log('Sign in as demo@adgenix.com / Demo123!. Rebuild with: --reset');
+  console.log(`  ad spend rows ${adRows.length}, pipeline cards ${oppDocs.length}`);
+  console.log(`Sign in as the clinic owner (${ownerEmail}). Remove it again with: --reset (then it re-adds) or see removeDemoData.`);
 }
 
 /** Remove only what this script created. */
@@ -301,7 +357,7 @@ async function removeDemoData(clinicId: Types.ObjectId, patientIds: Types.Object
   const memberships = await Membership.find(byPatient).select('_id').lean();
   await Promise.all([
     Appointment.collection.deleteMany(byPatient), Payment.collection.deleteMany(byPatient), Invoice.collection.deleteMany({ clinicId, $or: [{ patientId: { $in: patientIds } }, { notes: TAG }] }),
-    PatientPackage.collection.deleteMany(byPatient), PatientActivity.collection.deleteMany(byPatient), Membership.collection.deleteMany({ clinicId, _id: { $in: memberships.map(m => m._id) } }),
+    PatientPackage.collection.deleteMany(byPatient), AdSpend.collection.deleteMany({ clinicId, adName: TAG }), Opportunity.collection.deleteMany({ clinicId, source: TAG }), PatientActivity.collection.deleteMany(byPatient), Membership.collection.deleteMany({ clinicId, _id: { $in: memberships.map(m => m._id) } }),
   ]);
   // The invoice counter is left alone so numbers are never reused.
   await Patient.collection.deleteMany({ clinicId, _id: { $in: patientIds } });
