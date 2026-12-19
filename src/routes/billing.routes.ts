@@ -68,7 +68,7 @@ router.get(
       (clinic.subscriptionStatus === 'trialing' && clinic.trialEndsAt && now > new Date(clinic.trialEndsAt));
 
     const isCanceled = clinic.subscriptionStatus === 'canceled';
-    const sub = await Subscription.findOne({ clinicId: clinic._id }).select('cancelAtPeriodEnd currentPeriodEndsAt').lean();
+    const sub = await Subscription.findOne({ clinicId: clinic._id }).select('cancelAtPeriodEnd currentPeriodEndsAt currentPeriodStartsAt createdAt').lean() as { cancelAtPeriodEnd?: boolean; currentPeriodEndsAt?: Date | null; currentPeriodStartsAt?: Date | null; createdAt?: Date } | null;
 
     res.json({
       success: true,
@@ -89,6 +89,9 @@ router.get(
         hasStripeCustomer: Boolean(clinic.stripeCustomerId),
         hasStripeSubscription: Boolean(clinic.stripeSubscriptionId),
         cancelAtPeriodEnd: Boolean(sub?.cancelAtPeriodEnd),
+        // When this clinic joined, and when its current paid period began (Stripe). Both may be null for older or manually set accounts.
+        startedAt: sub?.createdAt ?? (clinic as unknown as { createdAt?: Date }).createdAt ?? null,
+        periodStartsAt: clinic.stripeSubscriptionId ? sub?.currentPeriodStartsAt ?? null : null,
         renewsAt: clinic.stripeSubscriptionId ? sub?.currentPeriodEndsAt ?? null : null,
         stripeCustomerId: clinic.stripeCustomerId,
       },
