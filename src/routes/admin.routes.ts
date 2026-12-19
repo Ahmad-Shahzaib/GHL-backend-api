@@ -9,6 +9,7 @@ import { listFlags, updateFlag } from '../services/platform/featureFlags';
 import { clearBrandingCache } from '../services/platform/branding';
 import { Agency } from '../models';
 import { listMeta, parseList, searchFilter } from '../utils/listQuery';
+import { adminReports, clinicActivity, platformActivity, sendUserPasswordReset, updateClinicSubscription, updateUserAsAdmin } from '../services/platform/adminManage';
 import { createPlan, deletePlan, listPlansAdmin, updatePlan } from '../services/billing/planService';
 
 const router = Router();
@@ -60,12 +61,47 @@ router.get('/users', asyncHandler(async (req: Request, res: Response) => {
   if (req.query.status === 'inactive') filter.isActive = false;
   const [total, users] = await Promise.all([
     User.countDocuments(filter),
-    User.find(filter).select('fullName email role isActive status clinicId lastLogin createdAt').sort(o.sort).skip(o.skip).limit(o.limit).lean(),
+    User.find(filter).select('fullName email phone role isActive status clinicId lastLogin createdAt').sort(o.sort).skip(o.skip).limit(o.limit).lean(),
   ]);
   const clinicIds = [...new Set(users.map(u => u.clinicId).filter(Boolean).map(String))];
   const clinics = clinicIds.length ? await Clinic.find({ _id: { $in: clinicIds } }).select('name').lean() : [];
   const names = new Map(clinics.map(c => [String(c._id), c.name]));
-  res.json({ success: true, data: users.map(u => ({ _id: String(u._id), fullName: u.fullName || '', email: u.email, role: u.role, isActive: u.isActive, status: u.status, clinic: u.clinicId ? names.get(String(u.clinicId)) || null : null, lastLogin: (u as { lastLogin?: Date }).lastLogin || null, createdAt: (u as { createdAt?: Date }).createdAt })), meta: listMeta(total, o) });
+  res.json({ success: true, data: users.map(u => ({ _id: String(u._id), fullName: u.fullName || '', email: u.email, role: u.role, isActive: u.isActive, status: u.status, clinic: u.clinicId ? names.get(String(u.clinicId)) || null : null, clinicId: u.clinicId ? String(u.clinicId) : null, phone: (u as { phone?: string }).phone || '', lastLogin: (u as { lastLogin?: Date }).lastLogin || null, createdAt: (u as { createdAt?: Date }).createdAt })), meta: listMeta(total, o) });
+}));
+
+const actor = (req: Request) => ({ id: req.user!.id, email: req.user!.email });
+const listOpts = (req: Request) => parseList(req, { sortable: { at: 'createdAt' }, defaultSort: '-at', defaultLimit: 25 });
+
+/** Change a clinic's plan, trial and access status (enable, comp, extend, pause, cancel). Audited in the clinic's log. */
+router.patch('/clinics/:id/subscription', asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await updateClinicSubscription(actor(req), String(req.params.id), req.body || {}, req.ip) });
+}));
+
+/** Edit a user's name, phone, role or active flag. */
+router.patch('/users/:id', asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await updateUserAsAdmin(actor(req), String(req.params.id), req.body || {}, req.ip) });
+}));
+
+/** Email a user a password-reset link. */
+router.post('/users/:id/reset-password', asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await sendUserPasswordReset(actor(req), String(req.params.id), req.ip) });
+}));
+
+/** What happened in one clinic (audit trail, newest first). */
+router.get('/clinics/:id/activity', asyncHandler(async (req: Request, res: Response) => {
+  const r = await clinicActivity(String(req.params.id), listOpts(req), String(req.query.q || '') || undefined);
+  res.json({ success: true, ...r });
+}));
+
+/** Recent activity across all clinics. */
+router.get('/activity', asyncHandler(async (req: Request, res: Response) => {
+  const r = await platformActivity(listOpts(req), String(req.query.q || '') || undefined);
+  res.json({ success: true, ...r });
+}));
+
+/** Platform reports: growth, trial conversion, engagement, at-risk accounts, usage leaders. */
+router.get('/reports', asyncHandler(async (_req: Request, res: Response) => {
+  res.json({ success: true, data: await adminReports() });
 }));
 
 router.get('/health', asyncHandler(async (_req: Request, res: Response) => {
