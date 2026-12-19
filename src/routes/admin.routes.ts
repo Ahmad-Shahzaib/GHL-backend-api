@@ -8,6 +8,7 @@ import { platformOverview, startImpersonation, systemHealth } from '../services/
 import { listFlags, updateFlag } from '../services/platform/featureFlags';
 import { clearBrandingCache } from '../services/platform/branding';
 import { Agency } from '../models';
+import { createPlan, deletePlan, listPlansAdmin, updatePlan } from '../services/billing/planService';
 
 const router = Router();
 
@@ -32,6 +33,20 @@ router.get('/feature-flags', asyncHandler(async (_req: Request, res: Response) =
 
 router.put('/feature-flags/:key', asyncHandler(async (req: Request, res: Response) => {
   res.json({ success: true, data: await updateFlag(String(req.params.key), req.body || {}, req.user!.id) });
+}));
+
+/** Plans (Admin → Plans): everything a clinic can subscribe to, with prices, limits, trial days and Stripe sync state. */
+router.get('/plans', asyncHandler(async (_req: Request, res: Response) => {
+  res.json({ success: true, data: await listPlansAdmin() });
+}));
+router.post('/plans', asyncHandler(async (req: Request, res: Response) => {
+  res.status(201).json({ success: true, data: await createPlan(req.body) });
+}));
+router.put('/plans/:key', asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await updatePlan(String(req.params.key), req.body) });
+}));
+router.delete('/plans/:key', asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await deletePlan(String(req.params.key)) });
 }));
 
 router.get('/health', asyncHandler(async (_req: Request, res: Response) => {

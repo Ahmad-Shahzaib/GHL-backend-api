@@ -27,6 +27,7 @@ import { digestScheduler } from './src/services/notifications/digest';
 import { alertRulesScheduler } from './src/services/alerts/alertRules';
 import { insightsScheduler } from './src/services/ai/insights';
 import { deletionScheduler } from './src/services/compliance/compliance';
+import { loadPlans, seedDefaultPlans } from './src/services/billing/planService';
 
 // Initialize Express app
 const app: Application = express();
@@ -95,6 +96,9 @@ const port = config.PORT;
 
 const startServer = async (): Promise<void> => {
   await connectDB();
+  await seedDefaultPlans().catch(() => undefined);
+  await loadPlans();
+  setInterval(() => { void loadPlans(); }, 60_000).unref();
   // The demo login has a public password: never create it in production unless explicitly enabled.
   if (config.NODE_ENV !== 'production' || process.env.SEED_DEMO_USER === 'true') {
     await ensureDemoUser();

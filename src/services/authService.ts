@@ -10,6 +10,8 @@ import { emailService } from './emailService';
 import { Errors } from '../middleware/errorHandler'; // ← single import (duplicate removed)
 import { Clinic } from '../models/tenancy';
 import { Subscription } from '../models/finance';
+import { assertChoosablePlan, checkoutPricing } from './billing/planService';
+import { planFor } from './billing/plans';
 
 export class AuthService {
   generateToken(user: AuthUser): string {
@@ -41,13 +43,17 @@ export class AuthService {
     companyName: string;
     phone: string;
     desiredLocationName: string;
-    plan: 'basic' | 'pro' | 'agency';
+    plan: string;
     address?: string;
     city?: string;
     state?: string;
     postalCode?: string;
     country?: string;
   }): Promise<IUser> {
+    // The plan must exist, be active and be offered for sign-up; its trial length is set in Admin → Plans.
+    const chosen = assertChoosablePlan(String(data.plan || '').trim().toLowerCase());
+    data.plan = chosen.key;
+    const trialEndsAt = new Date(Date.now() + chosen.trialDays * 24 * 60 * 60 * 1000);
     const existing = await User.findOne({ email: data.email });
     if (existing) {
       if (existing.status === 'pending') {
@@ -66,7 +72,7 @@ export class AuthService {
             currency: 'USD',
             plan: data.plan,
             subscriptionStatus: 'trialing',
-            trialEndsAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+            trialEndsAt,
           });
           existing.clinicId = clinic._id;
         }
@@ -86,7 +92,7 @@ export class AuthService {
       currency: 'USD',
       plan: data.plan,
       subscriptionStatus: 'trialing',
-      trialEndsAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      trialEndsAt,
     });
 
     const user = await User.create({
@@ -161,11 +167,14 @@ export class AuthService {
       }
     }
 
+    const pricing = await checkoutPricing(user.plan || 'basic');
     const session = await paymentService.createCheckoutSession({
       customerId: customer.id,
       userId: user._id.toString(),
       clinicId: user.clinicId ? user.clinicId.toString() : undefined,
-      plan: (user.plan as any) || 'basic',
+      plan: pricing.plan.key,
+      priceId: pricing.priceId,
+      trialDays: pricing.trialDays,
     });
 
     return { url: session.url || '', sessionId: session.id };
@@ -210,11 +219,12 @@ export class AuthService {
     await user.save();
 
     if (user.clinicId) {
-      const trialEnds = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+      const trialDays = planFor(user.plan || 'basic').trialDays;
+      const trialEnds = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000);
       await Clinic.findByIdAndUpdate(user.clinicId, {
         stripeCustomerId: customerId,
         stripeSubscriptionId: subscriptionId,
-        subscriptionStatus: 'trialing',
+        subscriptionStatus: trialDays > 0 ? 'trialing' : 'active',
         trialEndsAt: trialEnds,
       });
 
@@ -226,7 +236,7 @@ export class AuthService {
             stripeCustomerId: customerId,
             stripeSubscriptionId: subscriptionId,
             plan: user.plan || 'basic',
-            status: 'trialing',
+            status: trialDays > 0 ? 'trialing' : 'active',
             trialStartsAt: new Date(),
             trialEndsAt: trialEnds,
             currentPeriodStartsAt: new Date(),

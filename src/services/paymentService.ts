@@ -6,13 +6,6 @@ const stripe = config.STRIPE_SECRET_KEY
   ? new Stripe(config.STRIPE_SECRET_KEY, { apiVersion: '2026-03-25.dahlia' })
   : undefined;
 
-const planPriceMap: Record<'basic' | 'growth' | 'pro' | 'agency', string | undefined> = {
-  basic:  config.STRIPE_PRICE_BASIC,
-  growth: config.STRIPE_PRICE_GROWTH,
-  pro:    config.STRIPE_PRICE_PRO,
-  agency: config.STRIPE_PRICE_AGENCY,
-};
-
 class PaymentService {
   isConfigured(): boolean {
     const key = config.STRIPE_SECRET_KEY || '';
@@ -57,17 +50,19 @@ class PaymentService {
     customerId: string;
     userId: string;
     clinicId?: string;
-    plan: 'basic' | 'growth' | 'pro' | 'agency';
-    /** Locations beyond the plan's included ones (billed per unit when STRIPE_PRICE_EXTRA_LOCATION is set). */
+    /** Plan key, stored in metadata so webhooks know which plan was bought. */
+    plan: string;
+    /** Stripe Price of the plan (from planService.ensureStripePrices). */
+    priceId: string;
+    /** Per-location add-on Price, with how many extra locations to bill. */
+    extraPriceId?: string | null;
     extraLocations?: number;
+    /** Free-trial days from the plan; 0 starts billing at once. */
+    trialDays: number;
     successUrl?: string;
     cancelUrl?: string;
   }) {
     const stripeClient = this.ensureStripe();
-    const priceId = planPriceMap[data.plan];
-    if (!priceId || priceId.includes('id_here')) {
-      throw Errors.ServiceUnavailable(`Stripe price ID is not configured for plan: ${data.plan}`);
-    }
     try {
       return await stripeClient.checkout.sessions.create({
         customer:             data.customerId,
@@ -80,14 +75,14 @@ class PaymentService {
         automatic_tax: { enabled: config.STRIPE_TAX_ENABLED },
         allow_promotion_codes: true,
         subscription_data: {
-          trial_period_days: 7,
+          ...(data.trialDays > 0 ? { trial_period_days: data.trialDays } : {}),
           metadata: {
             userId: data.userId,
             clinicId: data.clinicId || '',
             plan: data.plan,
           },
         },
-        line_items: [{ price: priceId, quantity: 1 }, ...(data.extraLocations && config.STRIPE_PRICE_EXTRA_LOCATION ? [{ price: config.STRIPE_PRICE_EXTRA_LOCATION, quantity: data.extraLocations }] : [])],
+        line_items: [{ price: data.priceId, quantity: 1 }, ...(data.extraLocations && data.extraPriceId ? [{ price: data.extraPriceId, quantity: data.extraLocations }] : [])],
         mode:        'subscription',
         success_url: data.successUrl || config.STRIPE_SUCCESS_URL,
         cancel_url:  data.cancelUrl || config.STRIPE_CANCEL_URL,
@@ -100,6 +95,54 @@ class PaymentService {
     } catch (error: any) {
       throw Errors.BadRequest(error?.message || 'Failed to create Stripe checkout session');
     }
+  }
+
+  /**
+   * Make sure Stripe has a Product and recurring Prices matching a plan's current amounts. A price is only created when
+   * the amount differs from the one already recorded; the replaced price is archived (existing subscribers keep paying
+   * the amount they signed up for). Returns the updated Stripe block to store on the plan.
+   */
+  async ensurePlanPrices(plan: {
+    key: string; name: string; description?: string; monthlyCents: number; extraLocationCents: number;
+    stripe?: { productId?: string | null; priceId?: string | null; priceCents?: number | null; extraPriceId?: string | null; extraPriceCents?: number | null };
+  }) {
+    const stripeClient = this.ensureStripe();
+    const cur = plan.stripe || {};
+    let productId = cur.productId || null;
+    let priceId = cur.priceId || null;
+    let priceCents = cur.priceCents ?? null;
+    let extraPriceId = cur.extraPriceId || null;
+    let extraPriceCents = cur.extraPriceCents ?? null;
+    try {
+      if (plan.monthlyCents > 0) {
+        if (!productId) {
+          const product = await stripeClient.products.create({ name: plan.name, description: plan.description || undefined, metadata: { adgenix_plan: plan.key } });
+          productId = product.id;
+        } else {
+          await stripeClient.products.update(productId, { name: plan.name, description: plan.description || undefined }).catch(() => undefined);
+        }
+        if (!priceId || priceCents !== plan.monthlyCents) {
+          const created = await stripeClient.prices.create({ product: productId, currency: 'usd', unit_amount: plan.monthlyCents, recurring: { interval: 'month' }, metadata: { adgenix_plan: plan.key, adgenix_kind: 'plan' } });
+          if (priceId) await stripeClient.prices.update(priceId, { active: false }).catch(() => undefined);
+          priceId = created.id;
+          priceCents = plan.monthlyCents;
+        }
+      }
+      if (plan.extraLocationCents > 0) {
+        if (!extraPriceId || extraPriceCents !== plan.extraLocationCents) {
+          const created = await stripeClient.prices.create({ currency: 'usd', unit_amount: plan.extraLocationCents, recurring: { interval: 'month' }, product_data: { name: `Extra location (${plan.name})` }, metadata: { adgenix_plan: plan.key, adgenix_kind: 'extra_location' } });
+          if (extraPriceId) await stripeClient.prices.update(extraPriceId, { active: false }).catch(() => undefined);
+          extraPriceId = created.id;
+          extraPriceCents = plan.extraLocationCents;
+        }
+      } else {
+        extraPriceId = null;
+        extraPriceCents = null;
+      }
+    } catch (error: any) {
+      throw Errors.BadRequest(error?.message || 'Failed to create the Stripe price for this plan');
+    }
+    return { productId, priceId, priceCents, extraPriceId, extraPriceCents };
   }
 
   async createAndSendInvoice(data: {
@@ -166,19 +209,21 @@ class PaymentService {
     return stripeClient.subscriptions.retrieve(subscriptionId);
   }
 
+  /** A subscription item is the per-location add-on when its price is tagged so (or is the legacy env add-on). */
+  private isAddOnItem(i: { price?: { id?: string; metadata?: Record<string, string> } }): boolean {
+    return i.price?.metadata?.adgenix_kind === 'extra_location' || (Boolean(config.STRIPE_PRICE_EXTRA_LOCATION) && i.price?.id === config.STRIPE_PRICE_EXTRA_LOCATION);
+  }
+
   async changeSubscriptionPlan(
     subscriptionId: string,
-    plan: 'basic' | 'growth' | 'pro' | 'agency',
+    plan: string,
+    priceId: string,
     idempotencyKey: string
   ) {
     const stripeClient = this.ensureStripe();
-    const priceId = planPriceMap[plan];
-    if (!priceId || priceId.includes('id_here')) {
-      throw Errors.ServiceUnavailable(`Stripe price ID is not configured for plan: ${plan}`);
-    }
     const subscription = await stripeClient.subscriptions.retrieve(subscriptionId);
     // The plan item is the one that is not the extra-location add-on.
-    const item = subscription.items?.data?.find((i: { price?: { id?: string } }) => i.price?.id !== config.STRIPE_PRICE_EXTRA_LOCATION) || subscription.items?.data?.[0];
+    const item = subscription.items?.data?.find((i: any) => !this.isAddOnItem(i)) || subscription.items?.data?.[0];
     if (!item?.id) throw Errors.BadRequest('Stripe subscription has no billable item');
     return stripeClient.subscriptions.update(subscriptionId, {
       items: [{ id: item.id, price: priceId, quantity: 1 }],
@@ -188,18 +233,21 @@ class PaymentService {
   }
 
   /**
-   * Keep the per-location add-on quantity equal to the clinic's extra locations (M5.1). Adds, updates or removes
-   * the add-on item; prorated. No-op when no add-on price is configured.
+   * Keep the per-location add-on quantity equal to the clinic's extra locations. Adds, updates, swaps (when the plan's
+   * add-on price changed) or removes the add-on item; prorated. `addOnPriceId` is null when the plan has no extra-location fee.
    */
-  async syncExtraLocations(subscriptionId: string, quantity: number) {
-    const addOn = config.STRIPE_PRICE_EXTRA_LOCATION;
-    if (!addOn) return null;
+  async syncExtraLocations(subscriptionId: string, addOnPriceId: string | null, quantity: number) {
     const stripeClient = this.ensureStripe();
     const subscription = await stripeClient.subscriptions.retrieve(subscriptionId);
-    const item = subscription.items?.data?.find((i: { price?: { id?: string }; id: string; quantity?: number }) => i.price?.id === addOn);
-    if (!item && quantity <= 0) return subscription;
-    if (item && item.quantity === quantity) return subscription;
-    const items = item ? (quantity > 0 ? [{ id: item.id, quantity }] : [{ id: item.id, deleted: true }]) : [{ price: addOn, quantity }];
+    const item = subscription.items?.data?.find((i: any) => this.isAddOnItem(i));
+    const want = addOnPriceId ? quantity : 0;
+    if (!item && want <= 0) return subscription;
+    if (item && item.price?.id === addOnPriceId && item.quantity === want) return subscription;
+    let items: Array<Record<string, unknown>>;
+    if (!item) items = [{ price: addOnPriceId, quantity: want }];
+    else if (want <= 0) items = [{ id: item.id, deleted: true }];
+    else if (item.price?.id === addOnPriceId) items = [{ id: item.id, quantity: want }];
+    else items = [{ id: item.id, deleted: true }, { price: addOnPriceId, quantity: want }];
     return stripeClient.subscriptions.update(subscriptionId, { items, proration_behavior: 'create_prorations' });
   }
 

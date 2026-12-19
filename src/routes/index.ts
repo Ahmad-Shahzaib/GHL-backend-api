@@ -35,7 +35,7 @@ import providerOverridesRoutes from './providerOverrides.routes';
 import kpiGoalsRoutes from './kpiGoals.routes';
 import { dataQualityRouter, kpisRouter } from './kpis.routes';
 import notificationsRoutes from './notifications.routes';
-import { AI_LIMITS, askAi, logAiError } from '../services/ai/askAi';
+import { aiLimitFor, askAi, logAiError } from '../services/ai/askAi';
 import { generateInsights } from '../services/ai/insights';
 import { flagsForClinic, requireFeature } from '../services/platform/featureFlags';
 import { brandingForClinic } from '../services/platform/branding';
@@ -200,7 +200,7 @@ router.get('/ai/usage', authenticate, asyncHandler(async (req: Request, res: Res
     AiUsage.findOne({ clinicId: new Types.ObjectId(req.user!.clinicId), month }).lean(),
     tenantContext.bypass(() => Clinic.findById(req.user!.clinicId).select('plan').lean()),
   ]);
-  res.json({ success: true, data: { month, questions: usage?.questions || 0, limit: AI_LIMITS[clinic?.plan || 'trial'] ?? AI_LIMITS.trial, aiEnabled: Boolean(config.ANTHROPIC_API_KEY) } });
+  res.json({ success: true, data: { month, questions: usage?.questions || 0, limit: aiLimitFor(clinic?.plan), aiEnabled: Boolean(config.ANTHROPIC_API_KEY) } });
 }));
 
 export default router;

@@ -8,25 +8,24 @@ import { Subscription } from '../models/finance/Subscription';
 import { ServiceInvoice } from '../models/finance/ServiceInvoice';
 import { logger } from '../utils/logger';
 import { config } from '../config';
+import { PLANS, planFor, selfServePlans } from '../services/billing/plans';
 
-export function resolvePlanFromStripe(obj: any): 'basic' | 'growth' | 'pro' | 'agency' {
+/** Which plan a Stripe object belongs to: our own metadata first, then the plan whose Stripe price matches. */
+export function resolvePlanFromStripe(obj: any): string {
   const metadataPlan = obj?.metadata?.plan || obj?.subscription_data?.metadata?.plan;
-  if (metadataPlan && ['basic', 'growth', 'pro', 'agency'].includes(metadataPlan)) {
-    return metadataPlan as 'basic' | 'growth' | 'pro' | 'agency';
-  }
+  if (metadataPlan && PLANS[metadataPlan] && metadataPlan !== 'trial') return metadataPlan;
   const items = obj?.items?.data || obj?.line_items?.data || [];
-  for (const item of items) {
-    const priceId = item?.price?.id || item?.price;
-    if (priceId && priceId === config.STRIPE_PRICE_AGENCY) return 'agency';
-    if (priceId && priceId === config.STRIPE_PRICE_PRO) return 'pro';
-    if (priceId && priceId === config.STRIPE_PRICE_GROWTH) return 'growth';
-    if (priceId && priceId === config.STRIPE_PRICE_BASIC) return 'basic';
+  const ids: string[] = items.map((i: any) => i?.price?.id || i?.price).filter(Boolean);
+  if (obj?.plan?.id) ids.push(obj.plan.id);
+  for (const id of ids) {
+    const hit = Object.values(PLANS).find(p => p.stripePriceId && p.stripePriceId === id);
+    if (hit) return hit.key;
+    if (id === config.STRIPE_PRICE_AGENCY) return 'agency';
+    if (id === config.STRIPE_PRICE_PRO) return 'pro';
+    if (id === config.STRIPE_PRICE_GROWTH) return 'growth';
+    if (id === config.STRIPE_PRICE_BASIC) return 'basic';
   }
-  const planId = obj?.plan?.id;
-  if (planId && planId === config.STRIPE_PRICE_AGENCY) return 'agency';
-  if (planId && planId === config.STRIPE_PRICE_PRO) return 'pro';
-  if (planId && planId === config.STRIPE_PRICE_BASIC) return 'basic';
-  return 'pro';
+  return PLANS.pro ? 'pro' : (selfServePlans()[0]?.key || 'trial');
 }
 
 export const stripeWebhookRouter = Router();
@@ -80,11 +79,6 @@ stripeWebhookRouter.post('/', async (req: Request, res: Response): Promise<void>
         const clinicId = session.metadata?.clinicId;
         const userId = session.metadata?.userId || session.client_reference_id;
 
-        const trialEndSeconds = session.subscription_data?.trial_end || session.expires_at;
-        const trialEndsAt = trialEndSeconds
-          ? new Date(trialEndSeconds * 1000)
-          : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-
         logger.info(`checkout.session.completed for clinic ${clinicId || customerId}, customer ${customerId}`);
 
         let clinic: any = null;
@@ -100,11 +94,14 @@ stripeWebhookRouter.post('/', async (req: Request, res: Response): Promise<void>
         }
 
         const plan = resolvePlanFromStripe(session);
+        const trialDays = planFor(plan).trialDays;
+        const trialEndsAt = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000);
+        const startStatus = trialDays > 0 ? 'trialing' : 'active';
 
         if (clinic) {
           clinic.stripeCustomerId = customerId || clinic.stripeCustomerId;
           clinic.stripeSubscriptionId = subscriptionId || clinic.stripeSubscriptionId;
-          clinic.subscriptionStatus = 'trialing';
+          clinic.subscriptionStatus = startStatus;
           clinic.plan = plan;
           clinic.trialEndsAt = trialEndsAt;
           await clinic.save();
@@ -117,7 +114,7 @@ stripeWebhookRouter.post('/', async (req: Request, res: Response): Promise<void>
                 stripeCustomerId: customerId,
                 stripeSubscriptionId: subscriptionId,
                 plan: plan,
-                status: 'trialing',
+                status: startStatus,
                 trialStartsAt: new Date(),
                 trialEndsAt,
                 currentPeriodStartsAt: new Date(),

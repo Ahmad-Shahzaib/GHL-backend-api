@@ -6,6 +6,7 @@ import { tenantContext } from '../../tenancy';
 import { logger } from '../../utils/logger';
 import { notifyLater } from '../notifications/notify';
 import { paymentService } from '../paymentService';
+import { addOnPriceFor } from './planService';
 import { extraLocations, LimitKey, limitProblem, monthlyPriceCents, planFor } from './plans';
 
 /** Billing helpers (M5.1): usage against plan limits, location add-on sync, dunning grace period. */
@@ -43,9 +44,9 @@ export const enforceLimit = (key: LimitKey) => async (req: { user?: { clinicId?:
 export async function syncLocationBilling(clinicId: string): Promise<void> {
   try {
     const clinic = await tenantContext.bypass(() => Clinic.findById(clinicId).select('plan stripeSubscriptionId').lean());
-    if (!clinic?.stripeSubscriptionId || !paymentService.isConfigured() || !config.STRIPE_PRICE_EXTRA_LOCATION) return;
+    if (!clinic?.stripeSubscriptionId || !paymentService.isConfigured()) return;
     const { locations } = await usageFor(clinicId);
-    await paymentService.syncExtraLocations(clinic.stripeSubscriptionId, extraLocations(planFor(clinic.plan), locations));
+    await paymentService.syncExtraLocations(clinic.stripeSubscriptionId, await addOnPriceFor(clinic.plan), extraLocations(planFor(clinic.plan), locations));
   } catch (error) {
     logger.warn('Location billing sync failed', { clinicId, error: error instanceof Error ? error.message : String(error) });
   }

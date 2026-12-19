@@ -9,7 +9,7 @@ import { getDataHealth } from '../kpi/dataQuality';
 import { getKpiOverview, KpiResult } from '../kpi/engine';
 import { buildReportView, ReportViewKey } from '../kpi/reportViews';
 import { leadStats } from '../leads/leadService';
-import { PLANS } from '../billing/plans';
+import { planFor } from '../billing/plans';
 
 /**
  * Ask AI on the clinic's real data (M4.4).
@@ -22,7 +22,8 @@ import { PLANS } from '../billing/plans';
 /** Reports the model may read. All are aggregates; none lists individual patients. */
 export const AI_REPORT_VIEWS: ReportViewKey[] = ['executive', 'revenue', 'marketing', 'campaigns', 'providers', 'treatments', 'equipment', 'heatmap', 'locations'];
 /** Questions per calendar month by plan. Rule-based answers (no API key) are not counted. */
-export const AI_LIMITS: Record<string, number> = Object.fromEntries(Object.values(PLANS).map(p => [p.key, p.limits.aiQuestions]));
+/** Monthly Ask AI questions for a plan (the plan's own setting, trial plan if unknown). */
+export const aiLimitFor = (planKey: string | null | undefined): number => planFor(planKey).limits.aiQuestions;
 const MAX_TOOL_ROUNDS = 6;
 const DAY = 86400000;
 
@@ -118,7 +119,7 @@ async function usageAllowance(clinicId: string, now: Date): Promise<{ used: numb
     tenantContext.bypass(() => Clinic.findById(clinicId).select('plan').lean()),
     AiUsage.findOne({ clinicId: new Types.ObjectId(clinicId), month: monthKey(now) }).lean(),
   ]);
-  return { used: usage?.questions || 0, limit: AI_LIMITS[clinic?.plan || 'trial'] ?? AI_LIMITS.trial };
+  return { used: usage?.questions || 0, limit: aiLimitFor(clinic?.plan) };
 }
 
 /** Answer a question. Uses Claude with read-only tools when ANTHROPIC_API_KEY is set; otherwise a rule-based answer. */

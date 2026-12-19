@@ -7,6 +7,7 @@ import { intakeLead, LeadInput, validateLead } from '../services/leads/leadServi
 import { tenantContext } from '../tenancy';
 import { isFeatureEnabled } from '../services/platform/featureFlags';
 import { brandingForHost } from '../services/platform/branding';
+import { publicPlans } from '../services/billing/planService';
 
 /**
  * Public lead capture (M4.2), no login.
@@ -91,6 +92,11 @@ router.post('/leads/:formKey/signed', publicLeadLimiter, asyncHandler(async (req
 }));
 
 /** Branding for the app on this host (white-label login page, M5.3). Public: logo, colours and product name only. */
+/** GET /api/public/plans: the plans offered on the sign-up page (managed in Admin → Plans). */
+router.get('/plans', asyncHandler(async (_req, res) => {
+  res.json({ success: true, data: publicPlans() });
+}));
+
 router.get('/branding', asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=300');
   res.json({ success: true, data: await brandingForHost(String(req.query.host || '')) });

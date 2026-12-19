@@ -10,7 +10,8 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { resolvePlanFromStripe } from './stripeWebhook.routes';
 import { accessState, graceEndsAt, priceSummary, syncLocationBilling, usageFor } from '../services/billing/billingService';
-import { extraLocations, planFor, PLANS } from '../services/billing/plans';
+import { extraLocations, planFor, publicPlan } from '../services/billing/plans';
+import { checkoutPricing, publicPlans } from '../services/billing/planService';
 
 const router = Router();
 
@@ -31,7 +32,7 @@ router.use(authenticate, requireRole('owner', 'superadmin'));
 
 /** GET /api/billing/plans — the catalog shown on the plans page. */
 router.get('/plans', asyncHandler(async (_req: Request, res: Response) => {
-  res.json({ success: true, data: Object.values(PLANS).filter(p => p.selfServe || p.key === 'agency') });
+  res.json({ success: true, data: publicPlans() });
 }));
 
 /**
@@ -76,7 +77,7 @@ router.get(
         isActive: clinic.subscriptionStatus === 'active',
         isPaused,
         isCanceled,
-        planDetails: planFor(clinic.plan),
+        planDetails: publicPlan(planFor(clinic.plan)),
         price: priceSummary(clinic.plan, usage.locations),
         usage,
         graceEndsAt: graceEndsAt(clinic.paymentFailedAt),
@@ -158,10 +159,9 @@ router.post(
       throw Errors.Unauthorized('Clinic context required');
     }
 
-    const plan = (req.body.plan || 'pro') as 'basic' | 'growth' | 'pro' | 'agency';
-    if (!['basic', 'growth', 'pro', 'agency'].includes(plan)) {
-      throw Errors.BadRequest('Invalid plan. Valid options: basic, pro, agency.');
-    }
+    const plan = String(req.body.plan || '');
+    // Validates that the plan exists, is active and is offered for self-service; creates its Stripe prices if needed.
+    const pricing = await checkoutPricing(plan);
 
     const clinic = await Clinic.findById(req.user.clinicId);
     if (!clinic) throw Errors.NotFound('Clinic not found');
@@ -174,6 +174,7 @@ router.post(
       const subscription = await paymentService.changeSubscriptionPlan(
         clinic.stripeSubscriptionId,
         plan,
+        pricing.priceId,
         `plan-change:${clinic._id}:${plan}:${idempotencyKey}`
       );
       clinic.plan = plan;
@@ -209,7 +210,10 @@ router.post(
         userId: user._id.toString(),
         clinicId: clinic._id.toString(),
         plan,
-        extraLocations: extraLocations(planFor(plan), (await usageFor(String(clinic._id))).locations),
+        priceId: pricing.priceId,
+        extraPriceId: pricing.extraPriceId,
+        trialDays: pricing.trialDays,
+        extraLocations: extraLocations(pricing.plan, (await usageFor(String(clinic._id))).locations),
         successUrl,
         cancelUrl,
       });

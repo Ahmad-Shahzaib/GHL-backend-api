@@ -18,7 +18,7 @@ export interface IUser extends Document {
   country?: string;
   locationId: string | null;
   companyId: string;
-  plan: 'basic' | 'pro' | 'agency' | 'full-intelligence' | 'testing' | 'superadmin';
+  plan: string;
   status: 'pending' | 'active';
   isActive: boolean;
   role: 'owner' | 'agency_admin' | 'manager' | 'front_desk' | 'provider' | 'viewer' | 'staff' | 'superadmin';
@@ -58,7 +58,7 @@ const UserSchema = new Schema<IUser>(
     country:             { type: String, default: null },
     locationId:          { type: String, default: null },
     companyId:           { type: String, default: 'K9bORvG0pKtvt7QO4R9B' },
-    plan:                { type: String, enum: ['basic', 'pro', 'agency', 'full-intelligence', 'testing', 'superadmin'], required: false, default: 'basic' },
+    plan:                { type: String, required: false, default: 'basic' },
     status:              { type: String, enum: ['pending', 'active'], default: 'pending' },
     isActive:            { type: Boolean, default: false },
     stripeCustomerId:    { type: String, default: undefined },

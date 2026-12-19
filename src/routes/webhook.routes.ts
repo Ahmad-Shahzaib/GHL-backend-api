@@ -325,7 +325,7 @@ async function createOrActivateUser(data: {
       name,
       slug: `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')}-${crypto.randomBytes(4).toString('hex')}`,
       timezone: 'UTC', currency: 'USD', plan: 'basic', subscriptionStatus: 'trialing',
-      trialEndsAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      trialEndsAt: new Date(Date.now() + require('../services/billing/plans').planFor('basic').trialDays * 24 * 60 * 60 * 1000),
     });
     await User.create({
       clinicId:               clinic._id,
