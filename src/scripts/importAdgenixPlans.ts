@@ -7,8 +7,8 @@
  *
  * Safe to run again: an existing plan with the same key is updated, others are untouched. Clinics already on a retired plan keep working.
  * If Stripe is configured, matching Stripe prices are created for the monthly amounts.
- * The site gives prices and inclusions only. Limits and trial days below are starting values: change them in Admin, Plans & Trials.
- * One-time setup fees are noted in each description. The billing system does not charge them yet.
+ * The site gives prices and inclusions only. Limits below are starting values: change them in Admin, Plans & Trials.
+ * Setup fees from the site are intentionally not shown or charged here (sold separately). Every plan has a 14-day free trial.
  */
 import mongoose from 'mongoose';
 import { config } from '../config';
@@ -17,22 +17,22 @@ import { createPlan, loadPlans, updatePlan } from '../services/billing/planServi
 
 const PLANS = [
   {
-    key: 'system', name: 'System', monthlyCents: 49700, sortOrder: 10, trialDays: 7,
-    description: 'Clinics with steady leads losing them to slow follow-up. $997 one-time setup.',
+    key: 'system', name: 'System', monthlyCents: 49700, sortOrder: 10, trialDays: 14,
+    description: 'Clinics with steady leads losing them to slow follow-up.',
     limits: { locations: 3, users: 10, aiQuestions: 100 },
-    features: ['Booking and lead automation (Clinic OS)', 'Genix Dashboard: core metrics', 'Landing pages: tracking only', 'Strategy: onboarding call only', 'Live in 14 days or your setup fee back'],
+    features: ['Booking and lead automation (Clinic OS)', 'Genix Dashboard: core metrics', 'Landing pages: tracking only', 'Strategy: onboarding call only'],
   },
   {
-    key: 'growth', name: 'Growth', monthlyCents: 199700, sortOrder: 20, trialDays: 7,
-    description: 'Clinics that need more new patients and a system to book them. $1,997 one-time setup. Most popular.',
+    key: 'growth', name: 'Growth', monthlyCents: 199700, sortOrder: 20, trialDays: 14,
+    description: 'Clinics that need more new patients and a system to book them. Most popular.',
     limits: { locations: 10, users: 25, aiQuestions: 500 },
-    features: ['Booking and lead automation (Clinic OS)', 'Genix Dashboard: full', 'Lead generation with Meta ads', 'Landing pages: design and tracking', 'Strategy consultation: 1 call a month', 'Live in 14 days or your setup fee back'],
+    features: ['Booking and lead automation (Clinic OS)', 'Genix Dashboard: full', 'Lead generation with Meta ads', 'Landing pages: design and tracking', 'Strategy consultation: 1 call a month'],
   },
   {
-    key: 'partner', name: 'Partner', monthlyCents: 349700, sortOrder: 30, trialDays: 7,
-    description: 'Multi-provider clinics ready to scale fast. $2,997 one-time setup.',
+    key: 'partner', name: 'Partner', monthlyCents: 349700, sortOrder: 30, trialDays: 14,
+    description: 'Multi-provider clinics ready to scale fast.',
     limits: { locations: null, users: null, aiQuestions: 2000 },
-    features: ['Full booking system, including a call center and online closers', 'Genix Dashboard: full', 'Lead generation with Meta ads: up to 3 campaigns', 'Landing pages: 3 pages', 'Strategy: 2 calls a month, plus training', 'Live in 14 days or your setup fee back'],
+    features: ['Full booking system, including a call center and online closers', 'Genix Dashboard: full', 'Lead generation with Meta ads: up to 3 campaigns', 'Landing pages: 3 pages', 'Strategy: 2 calls a month, plus training'],
   },
 ];
 
