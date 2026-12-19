@@ -9,6 +9,7 @@ try {
 }
 
 import express, { Application } from 'express';
+import compression from 'compression';
 import morgan from 'morgan';
 import { config } from './src/config';
 import { logger, morganStream } from './src/utils/logger';
@@ -36,6 +37,8 @@ app.set('trust proxy', 1);
 // Security middleware
 app.use(helmetMiddleware);
 app.use(corsMiddleware);
+// gzip JSON and text responses (a 180 KB calendar payload becomes ~20 KB over the wire)
+app.use(compression({ threshold: 1024 }));
 app.use(rateLimiter);
 
 // Body parsing middleware
