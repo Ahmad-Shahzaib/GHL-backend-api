@@ -46,6 +46,11 @@ export async function notify(input: NotifyInput): Promise<NotifyResult> {
   const recipients = await resolveRecipients(input.clinicId, input.userIds, input.permission);
   if (!recipients.length) return { notified: 0, emailed: 0 };
   const cid = new Types.ObjectId(input.clinicId);
+  // The same unread message from the last day is not sent twice (repeated scans, double clicks, retries).
+  const dupes = await tenantContext.bypass(() => Notification.find({ userId: { $in: recipients.map(r => r._id) }, kind: input.kind, title: input.title.slice(0, 200), readAt: null, createdAt: { $gte: new Date(Date.now() - 86_400_000) } }).select('userId').lean());
+  const skip = new Set(dupes.map(d => String(d.userId)));
+  recipients.splice(0, recipients.length, ...recipients.filter(r => !skip.has(String(r._id))));
+  if (!recipients.length) return { notified: 0, emailed: 0 };
   const docs = await tenantContext.bypass(() => Notification.insertMany(recipients.map(r => ({
     clinicId: cid, userId: r._id, kind: input.kind, severity: input.severity || 'info', title: input.title.slice(0, 200), body: input.body.slice(0, 2000), link: input.link ?? null,
   }))));

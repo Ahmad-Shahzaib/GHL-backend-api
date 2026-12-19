@@ -184,6 +184,7 @@ stripeWebhookRouter.post('/', async (req: Request, res: Response): Promise<void>
               currentPeriodStartsAt: subscription.current_period_start ? new Date(subscription.current_period_start * 1000) : null,
               currentPeriodEndsAt: subscription.current_period_end ? new Date(subscription.current_period_end * 1000) : null,
               canceledAt: subscription.canceled_at ? new Date(subscription.canceled_at * 1000) : null,
+              cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
               latestEventCreatedAt: new Date(event.created * 1000),
             },
             { upsert: true }

@@ -1,8 +1,11 @@
 import { Router, Request, Response } from 'express';
+import { Types } from 'mongoose';
 import { authenticate, requireRole } from '../middleware/auth';
 import { asyncHandler, Errors } from '../middleware/errorHandler';
 import { paymentService } from '../services/paymentService';
 import { Clinic } from '../models/tenancy/Clinic';
+import { Subscription } from '../models/finance/Subscription';
+import { AuditEvent } from '../models';
 import { User } from '../models/User';
 import { logger } from '../utils/logger';
 import { ServiceInvoice } from '../models/finance/ServiceInvoice';
@@ -65,6 +68,7 @@ router.get(
       (clinic.subscriptionStatus === 'trialing' && clinic.trialEndsAt && now > new Date(clinic.trialEndsAt));
 
     const isCanceled = clinic.subscriptionStatus === 'canceled';
+    const sub = await Subscription.findOne({ clinicId: clinic._id }).select('cancelAtPeriodEnd currentPeriodEndsAt').lean();
 
     res.json({
       success: true,
@@ -84,11 +88,50 @@ router.get(
         warning: state.allowed ? state.warning : state.message,
         hasStripeCustomer: Boolean(clinic.stripeCustomerId),
         hasStripeSubscription: Boolean(clinic.stripeSubscriptionId),
+        cancelAtPeriodEnd: Boolean(sub?.cancelAtPeriodEnd),
+        renewsAt: clinic.stripeSubscriptionId ? sub?.currentPeriodEndsAt ?? null : null,
         stripeCustomerId: clinic.stripeCustomerId,
       },
     });
   })
 );
+
+/**
+ * POST /api/billing/cancel — stop the plan. A Stripe subscription runs to the end of the paid period and then ends;
+ * a trial or comped clinic with no Stripe subscription ends straight away. Body: { confirm: true }.
+ */
+router.post('/cancel', asyncHandler(async (req: Request, res: Response) => {
+  if (!req.user?.clinicId) throw Errors.Unauthorized('Clinic context required');
+  if (req.body?.confirm !== true) throw Errors.BadRequest('Confirm the cancellation');
+  const clinic = await Clinic.findById(req.user.clinicId);
+  if (!clinic) throw Errors.NotFound('Clinic not found');
+  if (clinic.subscriptionStatus === 'canceled') throw Errors.BadRequest('This plan is already cancelled');
+  let endsAt: Date | null = null;
+  if (clinic.stripeSubscriptionId) {
+    if (!paymentService.isConfigured()) throw Errors.BadRequest('Billing is not available right now');
+    const stripeSub = await paymentService.setCancelAtPeriodEnd(clinic.stripeSubscriptionId, true) as { current_period_end?: number };
+    endsAt = stripeSub.current_period_end ? new Date(stripeSub.current_period_end * 1000) : null;
+    await Subscription.updateOne({ clinicId: clinic._id }, { $set: { cancelAtPeriodEnd: true } });
+  } else {
+    clinic.subscriptionStatus = 'canceled';
+    await clinic.save();
+    await Subscription.updateOne({ clinicId: clinic._id }, { $set: { status: 'canceled', canceledAt: new Date() } });
+  }
+  await AuditEvent.create({ clinicId: clinic._id, actorUserId: new Types.ObjectId(req.user.id), action: 'billing.plan_canceled', entityType: 'Clinic', entityId: clinic._id, metadata: { actorEmail: req.user.email, endsAt, ip: req.ip } }).catch(() => undefined);
+  res.json({ success: true, data: { canceled: true, endsAt, immediate: !clinic.stripeSubscriptionId } });
+}));
+
+/** POST /api/billing/resume — undo a cancellation that has not taken effect yet (Stripe subscriptions only). */
+router.post('/resume', asyncHandler(async (req: Request, res: Response) => {
+  if (!req.user?.clinicId) throw Errors.Unauthorized('Clinic context required');
+  const clinic = await Clinic.findById(req.user.clinicId);
+  if (!clinic?.stripeSubscriptionId) throw Errors.BadRequest('There is no active subscription to resume. Choose a plan instead.');
+  if (!paymentService.isConfigured()) throw Errors.BadRequest('Billing is not available right now');
+  await paymentService.setCancelAtPeriodEnd(clinic.stripeSubscriptionId, false);
+  await Subscription.updateOne({ clinicId: clinic._id }, { $set: { cancelAtPeriodEnd: false } });
+  await AuditEvent.create({ clinicId: clinic._id, actorUserId: new Types.ObjectId(req.user.id), action: 'billing.plan_resumed', entityType: 'Clinic', entityId: clinic._id, metadata: { actorEmail: req.user.email, ip: req.ip } }).catch(() => undefined);
+  res.json({ success: true, data: { resumed: true } });
+}));
 
 /**
  * POST /api/billing/portal

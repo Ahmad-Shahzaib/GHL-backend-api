@@ -125,8 +125,8 @@ export async function runRulesForClinic(clinicId: string, now = new Date(), opts
     open += current.length;
 
     if (opts.notify !== false && fresh.length) {
-      // One notification per assignee for small batches; a single summary for big ones (e.g. the first run).
-      if (fresh.length <= 5) {
+      // A single alert gets its own notification; two or more from the same rule arrive as one summary, so the bell stays readable.
+      if (fresh.length === 1) {
         for (const v of fresh) {
           await notify({ clinicId, kind: `alert.${rule.key}`, severity: rule.severity, title: v.title, body: v.description, link: v.link, email: rule.email, actionLabel: 'Open', ...(v.assigneeUserId ? { userIds: [v.assigneeUserId] } : { permission: 'alerts' }) });
         }

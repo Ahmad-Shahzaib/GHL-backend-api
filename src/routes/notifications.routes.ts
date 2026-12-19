@@ -45,6 +45,18 @@ router.put('/preferences', asyncHandler(async (req, res) => {
   res.json({ success: true, data: { emailAlerts: user?.notificationPrefs?.emailAlerts ?? true, digest: user?.notificationPrefs?.digest ?? 'weekly' } });
 }));
 
+router.delete('/read', asyncHandler(async (req, res) => {
+  const r = await Notification.deleteMany({ userId: me(req), readAt: { $ne: null } });
+  res.json({ success: true, data: { deleted: r.deletedCount } });
+}));
+
+router.delete('/:id', asyncHandler(async (req, res) => {
+  if (!Types.ObjectId.isValid(String(req.params.id))) throw Errors.NotFound('Notification not found');
+  const r = await Notification.deleteOne({ _id: req.params.id, userId: me(req) });
+  if (!r.deletedCount) throw Errors.NotFound('Notification not found');
+  res.json({ success: true, data: { deleted: 1 } });
+}));
+
 router.post('/:id/read', asyncHandler(async (req, res) => {
   if (!Types.ObjectId.isValid(String(req.params.id))) throw Errors.NotFound('Notification not found');
   const n = await Notification.findOneAndUpdate({ _id: req.params.id, userId: me(req) }, { $set: { readAt: new Date() } }, { returnDocument: 'after' }).lean();
